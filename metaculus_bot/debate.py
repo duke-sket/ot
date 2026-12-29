@@ -756,11 +756,21 @@ def _output_format_instructions(question: MetaculusQuestion) -> str:
             f"```json\n{json.dumps({'probabilities': example}, indent=2)}\n```"
         )
     if isinstance(question, NumericQuestion):
+        lo, hi = float(question.lower_bound), float(question.upper_bound)
+        example = {str(p): float(f"{lo + (hi - lo) * p / 100:.6g}") for p in STANDARD_PERCENTILES}
+        fence = chr(96) * 3
         return (
-            "End your response with a single ```json code block containing strictly increasing "
+            "End your response with a single " + fence + "json code block containing strictly increasing "
             "numeric values for the 10th, 20th, 40th, 60th, 80th, and 90th percentiles "
-            "(matching the question's units):\n"
-            '```json\n{"percentiles": {"10": 10.0, "20": 15.0, "40": 22.0, "60": 30.0, "80": 40.0, "90": 55.0}}\n```'
+            "(matching the question's units). At least one percentile must lie within the question's "
+            "bounds or within 25% of the question's width beyond them. The JSON below only shows the format:"
+            + chr(10)
+            + fence
+            + "json"
+            + chr(10)
+            + json.dumps({"percentiles": example})
+            + chr(10)
+            + fence
         )
     raise TypeError(f"Unsupported question type for debate: {type(question).__name__}")
 
@@ -1103,6 +1113,32 @@ def aggregate_debate_predictions(
 # ---------------------------------------------------------------------------
 
 
+def _project_extreme_numeric_prediction(question: NumericQuestion, text: str) -> NumericDistribution:
+    """Represent a forecast entirely beyond an open bound at the nearest representable edge.
+
+    Only called after the model has been asked to correct an out-of-range response.
+    """
+    obj = _extract_json_object(text)
+    if obj is None:
+        raise ValueError("Could not extract JSON object for numeric question.")
+    raw = obj.get("percentiles")
+    if not isinstance(raw, dict):
+        raise ValueError("Missing percentiles map for numeric question.")
+    values = [float(raw[str(p)]) for p in STANDARD_PERCENTILES]
+    if not all(math.isfinite(v) for v in values) or any(b <= a for a, b in pairwise(values)):
+        raise ValueError("Expected finite, strictly increasing numeric percentiles.")
+    lo, hi = float(question.lower_bound), float(question.upper_bound)
+    width = hi - lo
+    n = len(values)
+    if values[0] > hi and question.open_upper_bound:
+        projected = [hi + width * (0.05 + 0.15 * i / (n - 1)) for i in range(n)]
+    elif values[-1] < lo and question.open_lower_bound:
+        projected = [lo - width * (0.20 - 0.15 * i / (n - 1)) for i in range(n)]
+    else:
+        raise ValueError("Numeric forecast is not entirely beyond one open bound.")
+    return _build_valid_numeric_distribution(question, dict(zip(STANDARD_PERCENTILES, projected, strict=True)))
+
+
 async def _call_and_parse(
     *,
     client: DebateModelClient,
@@ -1118,21 +1154,44 @@ async def _call_and_parse(
         return resp, pred
     except ValueError as first_err:
         logger.warning("Parse failed for model=%s (%s); requesting formatted JSON retry", model, first_err)
+        error_text = " ".join(str(first_err).split())[:1500]
+        bounds_text = ""
+        if isinstance(question, NumericQuestion):
+            bounds_text = (
+                f" The question's bounds are {question.lower_bound} to {question.upper_bound}, "
+                f"in units of {getattr(question, 'unit_of_measure', None) or 'unspecified'}."
+            )
         retry_messages = [
             *messages,
             {"role": "assistant", "content": resp.text},
             {
                 "role": "user",
                 "content": (
-                    "Your previous response could not be parsed into the required JSON forecast format. "
-                    "Please reply with the exact ```json block required.\n\n"
-                    f"{_output_format_instructions(question)}"
+                    "Your previous response could not be used as the required JSON forecast. "
+                    f"Error: {error_text}.{bounds_text} "
+                    "Correct the forecast while preserving your reasoning as closely as possible, "
+                    "and reply with the exact JSON format below."
+                    + chr(10)
+                    + chr(10)
+                    + _output_format_instructions(question)
                 ),
             },
         ]
         retry_resp = await client.complete(model=model, system_prompt=system_prompt, messages=retry_messages)
         retry_resp.usage.add(resp.usage)
-        pred = parse_prediction(question, retry_resp.text)
+        try:
+            pred = parse_prediction(question, retry_resp.text)
+        except ValueError as retry_err:
+            if not isinstance(question, NumericQuestion):
+                raise
+            try:
+                pred = _project_extreme_numeric_prediction(question, retry_resp.text)
+            except (ValueError, KeyError, TypeError):
+                raise retry_err from None
+            logger.warning(
+                "Numeric forecast from model=%s remained entirely beyond an open bound; projected to nearest edge",
+                model,
+            )
         combined_text = f"{resp.text}\n\n{retry_resp.text}"
         return (
             ModelTurnResponse(

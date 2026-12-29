@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from typing import Any
@@ -31,6 +32,7 @@ from metaculus_bot.debate import (
     DebateWebSearchClient,
     ModelTurnResponse,
     UsageStats,
+    _call_and_parse,
     aggregate_debate_predictions,
     format_brief_debate_comment,
     format_debate_summary,
@@ -443,3 +445,57 @@ def test_brief_comment_is_concise() -> None:
     assert "**Key drivers:**" in comment
     assert "**Convergence:**" in comment
     assert len(comment) < 600
+
+
+async def test_out_of_range_numeric_forecast_retries_with_bounds() -> None:
+    q = _make_numeric_q()
+    invalid = (
+        "Too high."
+        + chr(10)
+        + json.dumps({"percentiles": {"10": 14, "20": 21, "40": 30, "60": 39, "80": 54, "90": 70}})
+    )
+    corrected = json.dumps({"percentiles": {"10": 2, "20": 3, "40": 4, "60": 6, "80": 8, "90": 9}})
+    client = _ScriptedClient([invalid, corrected])
+    _, pred = await _call_and_parse(
+        client=client,
+        question=q,
+        model="test-model",
+        system_prompt="system",
+        messages=[{"role": "user", "content": "q"}],
+    )
+    assert isinstance(pred, NumericDistribution)
+    assert pred.declared_percentiles[0].value == 2
+    retry = client.calls[1]["messages"][-1]["content"]
+    assert "bounds are 0.0 to 10.0" in retry
+    assert "No declared percentiles are within the range" in retry
+
+
+@pytest.mark.parametrize("values", [[14, 21, 30, 39, 54, 70], [-70, -54, -39, -30, -21, -14]])
+async def test_persistently_extreme_numeric_forecast_uses_nearest_open_edge(values: list[float]) -> None:
+    q = _make_numeric_q()
+    invalid = json.dumps({"percentiles": {str(p): v for p, v in zip([10, 20, 40, 60, 80, 90], values, strict=True)}})
+    client = _ScriptedClient([invalid, invalid])
+    _, pred = await _call_and_parse(
+        client=client,
+        question=q,
+        model="test-model",
+        system_prompt="system",
+        messages=[{"role": "user", "content": "q"}],
+    )
+    assert isinstance(pred, NumericDistribution)
+    if values[0] > 10:
+        assert all(10 <= p.value <= 12.5 for p in pred.declared_percentiles)
+    else:
+        assert all(-2.5 <= p.value <= 0 for p in pred.declared_percentiles)
+
+
+async def test_repeated_unparseable_numeric_forecast_still_fails() -> None:
+    client = _ScriptedClient(["not json", "still not json"])
+    with pytest.raises(ValueError, match="Could not extract JSON"):
+        await _call_and_parse(
+            client=client,
+            question=_make_numeric_q(),
+            model="test-model",
+            system_prompt="system",
+            messages=[{"role": "user", "content": "q"}],
+        )
