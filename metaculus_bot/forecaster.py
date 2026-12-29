@@ -52,6 +52,7 @@ from metaculus_bot.constants import (
     TS_ANCHOR_CHART_ENABLED_ENV,
     env_flag_enabled,
 )
+from metaculus_bot.debate import DebateConfig, run_debate_for_pipeline
 from metaculus_bot.degradation_counters import (
     DegradationSnapshot,
     alertable_total,
@@ -94,6 +95,7 @@ from metaculus_bot.publish_gate import (
 )
 from metaculus_bot.publish_hardening import publish_attempt_failures, reset_publish_attempt_failures
 from metaculus_bot.question_platform import question_platform
+from metaculus_bot.research import prediction_market
 from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic.dispatch import execute_external_call, format_tool_content, parse_arguments
 from metaculus_bot.research.agentic.image_messages import image_reference_message, image_source_urls
@@ -385,9 +387,20 @@ class TemplateForecaster(CompactLoggingForecastBot):
         min_forecasters_to_publish: int | None = None,
         research_sink: Any | None = None,
         metaculus_client: MetaculusClient | None = None,
+        debate_mode: bool = False,
+        debate_config: DebateConfig | None = None,
     ) -> None:
+        effective_llms: Mapping[str, LlmRole] | None = llms
+        if debate_mode and effective_llms is None:
+            _placeholder = GeneralLlm(model="openai/gpt-5.6-sol")
+            effective_llms = {
+                "default": _placeholder,
+                "parser": _placeholder,
+                "researcher": _placeholder,
+                "summarizer": _placeholder,
+            }
         setup = prepare_llm_config(
-            llms=llms,
+            llms=effective_llms,
             aggregation_strategy=aggregation_strategy,
             predictions_per_report=predictions_per_research_report,
         )
@@ -406,14 +419,17 @@ class TemplateForecaster(CompactLoggingForecastBot):
         self.is_benchmarking: bool = is_benchmarking
         self.research_cache: dict[int, str] | None = research_cache
         # Tests and harnesses override the prod constant; a 2-model ensemble would otherwise always fail the guard.
+        self.debate_mode: bool = debate_mode
+        self._debate_config: DebateConfig | None = debate_config
+        default_min_forecasters = 1 if debate_mode else MIN_FORECASTERS_TO_PUBLISH
         self.min_forecasters_to_publish: int = (
-            min_forecasters_to_publish if min_forecasters_to_publish is not None else MIN_FORECASTERS_TO_PUBLISH
+            min_forecasters_to_publish if min_forecasters_to_publish is not None else default_min_forecasters
         )
         if self.min_forecasters_to_publish <= 0:
             raise ValueError(
                 f"min_forecasters_to_publish must be a positive integer, got {self.min_forecasters_to_publish}"
             )
-        if self.min_forecasters_to_publish > len(self._forecaster_llms):
+        if not self.debate_mode and self.min_forecasters_to_publish > len(self._forecaster_llms):
             logger.warning(
                 "min_forecasters_to_publish=%d exceeds configured forecaster count=%d; "
                 "every question will fail the guard and skip publication",
@@ -886,11 +902,56 @@ class TemplateForecaster(CompactLoggingForecastBot):
                 logger.info(marker)
         return report
 
-    async def _research_and_make_predictions(
+    async def _fetch_prediction_market_snapshot(self, question: MetaculusQuestion, cfg: DebateConfig) -> str:
+        """Fetch ONLY the existing prediction-market snapshot (Polymarket/Kalshi/Manifold/PredictIt)."""
+        if self.is_benchmarking or not cfg.prediction_markets_enabled:
+            return ""
+        try:
+            provider = prediction_market.prediction_market_provider(is_benchmarking=False)
+            snapshot = await provider(question)
+            return snapshot or ""
+        except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # market snapshot is optional; never block debate on a venue outage
+            logger.warning("Prediction-market snapshot failed for Q %s: %s", question.id_of_question, exc)
+            return ""
+
+    async def _run_debate_research_and_predict(
+        self,
+        question: MetaculusQuestion,
+    ) -> ResearchWithPredictions[PredictionTypes]:
+        """Run prediction-market snapshot + Tavily-only forecaster-vs-fresh-critic debate."""
+        assert question.id_of_question is not None, "id_of_question must not be None"
+        time_budget = self._build_time_budget(question)
+        logger.info(format_time_budget_marker(question, time_budget))
+        if time_budget.is_exhausted:
+            record_publish_skipped_closed()
+            msg = (
+                f"Q {question.id_of_question} has no viable time budget "
+                f"(close_time={time_budget.close_time}, budget={time_budget.total_s:.0f}s, "
+                f"minimum viable {TIME_BUDGET_MIN_VIABLE_S}s on a close-limited window); "
+                "skipping before any debate spend."
+            )
+            logger.error(msg)
+            raise RuntimeError(msg)
+        notepad = await self._get_notepad(question)
+        notepad.total_research_reports_attempted += 1
+        cfg = self._debate_config or DebateConfig.from_env()
+        market_snapshot = await self._fetch_prediction_market_snapshot(question, cfg)
+        rwp, _debate_result = await run_debate_for_pipeline(
+            question,
+            config=cfg,
+            market_snapshot=market_snapshot,
+        )
+        self._contributing_forecasters[question.id_of_question] += len(rwp.predictions)
+        return rwp
+
+    async def _research_and_make_predictions(  # noqa: C901, PLR0912
         self,
         question: MetaculusQuestion,
     ) -> ResearchWithPredictions[PredictionTypes]:
         """Research once and fan out over the forecaster roster; the framework's own path when no roster is set."""
+        if self.debate_mode:
+            return await self._run_debate_research_and_predict(question)
+
         if not self._forecaster_llms:
             return await super()._research_and_make_predictions(question)
 
@@ -1032,6 +1093,8 @@ class TemplateForecaster(CompactLoggingForecastBot):
         keeps every model's attribution and forecast. So this rebuilds the same sections and leaves
         all trimming to ``trim_comment``.
         """
+        if self.debate_mode and research_prediction_collections:
+            return research_prediction_collections[-1].summary_report.strip()
         report_type = DataOrganizer.get_report_type_for_question_type(type(question))
         collections = list(enumerate(research_prediction_collections, start=1))
         combined_summaries = "\n".join(
@@ -1386,7 +1449,9 @@ class TemplateForecaster(CompactLoggingForecastBot):
         reasoned_predictions: list[ReasonedPrediction[PredictionTypes]] | None = None,
         aggregated_tool_output: str | None = None,
     ) -> PredictionTypes:
-        if self.aggregation_strategy in (AggregationStrategy.STACKING, AggregationStrategy.CONDITIONAL_STACKING):
+        if self.debate_mode and len(predictions) == 1:
+            aggregated = predictions[0]
+        elif self.aggregation_strategy in (AggregationStrategy.STACKING, AggregationStrategy.CONDITIONAL_STACKING):
             if reasoned_predictions is None and research is None:
                 aggregated = self._pipeline.base_combine(predictions, question)
             else:

@@ -1,3 +1,54 @@
+## Forecaster vs. Fresh Critic Debate Bot (Mantic Crucible & Metaculus)
+
+This fork (`duke-sket/mantic-debate-bot`) keeps the upstream No-Stream forecasting pipeline (question fetching, formatting, close-time budget, publish gate, and Mantic/Metaculus clients) and replaces the per-model forecasting core with an **iterative forecaster-vs-fresh-critic debate**.
+
+### Methodology
+
+1. **Initial Forecast (Round 0):** The forecaster model generates an initial forecast and reasoning using only **Tavily news/web search** (`tavily_search`) and the optional **prediction-market snapshot** (Polymarket, Kalshi, Manifold, PredictIt).
+2. **Up to 5 Debate Rounds with Fresh Critics:** Each round spins up a **fresh critic** with a brand-new context containing *only* the question, optional prediction-market snapshot, and the forecaster's *current* forecast and reasoning (zero prior critic transcripts). The critic independently searches via `tavily_search`, critiques the forecast, and proposes its own estimate.
+3. **Agreement & Early Stopping:** After each critic review (and after each forecaster update), predictions are checked against configurable per-question-type thresholds:
+   - **Binary:** absolute probability difference `|p_f - p_c| <= binary_agreement_pp` (default `0.04` for `bot_1`, `0.025` for `bot_2`).
+   - **Multiple Choice:** Total Variation Distance `0.5 * sum(|p_f(i) - p_c(i)|) <= mc_agreement_tvd` (default `0.05` for `bot_1`, `0.035` for `bot_2`).
+   - **Numeric / Discrete:** mean absolute percentile difference across `P10, P20, P40, P60, P80, P90` normalized by average `P10–P90` spread `<= numeric_agreement_rel` (default `0.12` for `bot_1`, `0.08` for `bot_2`).
+4. **Final Prediction & Brief Comment:** If forecaster and critic agree, the final prediction is their agreed midpoint; if they still disagree after `max_rounds` (5), the final prediction is the 50/50 average of the final forecaster and final critic estimates. Posted comments are kept brief (final forecast, one-line key drivers, and one-line convergence note).
+5. **Research Policy:** Only **Tavily news search** (the sole tool exposed to every debate call) and the **prediction-market snapshot** are enabled by default. AskNews, native model web search, financial data, resolution-source fetching, time-series anchors, and agentic gap-fill are turned off by default.
+
+### Dual-Bot Configuration (`bots_config.toml`)
+
+All per-bot settings live in a single file at the repo root: [`bots_config.toml`](bots_config.toml).
+
+| Bot ID | Metaculus Token Env | Forecaster Model | Fresh Critic Model(s) | Binary / MC / Numeric Thresholds |
+|---|---|---|---|---|
+| `bot_1` | `METACULUS_TOKEN` | `gpt-5.6-sol` | `gpt-5.5` | `4.0pp` / `0.05 TVD` / `0.12 rel` |
+| `bot_2` | `METACULUS_TOKEN_2` | `gpt-5.5` | `gpt-5.6-sol` | `2.5pp` / `0.035 TVD` / `0.08 rel` |
+
+Providers default to OpenAI Responses API (`gpt-5.6-sol`, `gpt-5.5`) with automatic fallback to OpenRouter (`openai/gpt-5.6-sol`, `openai/gpt-5.5`) on provider errors.
+
+### Running Locally (Dry-Run Safe by Default)
+
+```bash
+# Install dependencies
+uv sync --dev
+
+# Dry-run on Mantic Crucible (NO publishing)
+DONATED_OPENROUTER_KEY_ENABLED=false uv run python main.py --mode mantic --bot-id bot_1 --dry-run
+
+# Dry-run on a specific Mantic post
+DONATED_OPENROUTER_KEY_ENABLED=false uv run python main.py --mode mantic --only-posts 1106 --bot-id bot_2 --dry-run
+
+# Dry-run on Metaculus test questions
+DONATED_OPENROUTER_KEY_ENABLED=false uv run python main.py --mode test_questions --bot-id bot_1 --dry-run
+
+# Run debate & workflow tests
+uv run pytest tests/test_debate.py tests/test_workflow_reliability.py -v
+```
+
+### GitHub Actions Workflows
+
+The four tournament workflows (`run_bot_on_mantic.yaml`, `run_bot_on_tournament.yaml`, `run_bot_on_metaculus_cup.yaml`, `run_bot_on_minibench.yaml`) each run a `bot_1` / `bot_2` matrix with all six repository secrets wired (`MANTIC_TOKEN`, `METACULUS_TOKEN`, `METACULUS_TOKEN_2`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `TAVILY_API_KEY`). Scheduled crons are intentionally disabled and manual `workflow_dispatch` defaults to `dry_run: true` until live posting is explicitly approved.
+
+---
+
 # Metaculus forecasting bot
 
 [

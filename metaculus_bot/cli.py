@@ -11,6 +11,7 @@ from forecasting_tools.helpers.metaculus_client import MetaculusClient
 
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.api_preflight import verify_api_identity, verify_metaculus_api_identity
+from metaculus_bot.bot_profiles import DEFAULT_BOT_ID, activate_bot_metaculus_token, get_bot_profile
 from metaculus_bot.constants import (
     CREDIT_ALERT_RESUME_DATE,
     DONATED_OPENROUTER_KEY_ENABLED_ENV,
@@ -73,10 +74,13 @@ RunMode = Literal["tournament", "minibench", "quarterly_cup", "metaculus_cup", "
 
 
 class CliArgs(NamedTuple):
-    """What argv decides: the run mode, and the optional ``--only-posts`` narrowing of it."""
+    """What argv decides: run mode, optional ``--only-posts``, ``--dry-run``, ``--bot-id``, and debate toggle."""
 
     run_mode: RunMode
     only_posts: frozenset[int] | None
+    dry_run: bool = False
+    debate: bool = True
+    bot_id: str = DEFAULT_BOT_ID
 
 
 def _assert_personal_keys_only() -> None:
@@ -174,12 +178,41 @@ def _parse_cli_args() -> CliArgs:
             "(the one-question smoke run). Tournament-shaped modes only."
         ),
     )
+    parser.add_argument(
+        "--dry-run",
+        "--no-publish",
+        dest="dry_run",
+        action="store_true",
+        default=False,
+        help="Run forecasting without publishing predictions or comments to the platform.",
+    )
+    parser.add_argument(
+        "--bot-id",
+        type=str,
+        default=None,
+        help="Bot profile id from bots_config.toml (e.g. bot_1 or bot_2; falls back to BOT_ID env var).",
+    )
+    parser.add_argument(
+        "--debate",
+        action="store_true",
+        default=True,
+        help="Use the forecaster-vs-fresh-critic debate engine (default: enabled).",
+    )
+    parser.add_argument(
+        "--legacy-ensemble",
+        action="store_true",
+        default=False,
+        help="Opt out of debate mode and run the legacy multi-model ensemble.",
+    )
     args = parser.parse_args()
     run_mode: RunMode = args.mode
     only_posts: frozenset[int] | None = args.only_posts
+    dry_run: bool = bool(args.dry_run)
+    debate: bool = not bool(args.legacy_ensemble)
+    bot_id: str = (args.bot_id or os.environ.get("BOT_ID", "")).strip() or DEFAULT_BOT_ID
     if only_posts is not None and run_mode == "test_questions":
         parser.error("--only-posts narrows a tournament's open questions and does not apply to --mode test_questions")
-    return CliArgs(run_mode=run_mode, only_posts=only_posts)
+    return CliArgs(run_mode=run_mode, only_posts=only_posts, dry_run=dry_run, debate=debate, bot_id=bot_id)
 
 
 async def _forecast_with_callback_drain[ForecastResult](
@@ -382,7 +415,7 @@ def _check_tournament_dates(run_mode: RunMode) -> bool:
     return False
 
 
-def _run_cli() -> None:
+def _run_cli() -> None:  # noqa: PLR0914
     """Command-line entry-point for running the TemplateForecaster.
 
     main.py delegates here, so GitHub Actions invoking ``python main.py`` and a direct
@@ -390,8 +423,12 @@ def _run_cli() -> None:
     first, then ``_configure_process`` installs the hardening patches and runs the
     fail-shut and identity checks, and only then is any platform token read.
     """
-    run_mode, only_posts = _parse_cli_args()
+    run_mode, only_posts, dry_run, use_debate, bot_id = _parse_cli_args()
+    bot_profile = get_bot_profile(bot_id)
+    if run_mode != "mantic":
+        activate_bot_metaculus_token(bot_profile)
     _configure_process(run_mode)
+    logger.info("Active bot profile: %s (%s)", bot_profile.bot_id, bot_profile.description)
 
     # ERROR now, red exit after publishing, every run mode. See docs/operations.md "the exit ladder".
     fall_cup_reminder = check_fall_cup_reminder(logger)
@@ -419,20 +456,28 @@ def _run_cli() -> None:
         "researcher": RESEARCHER_LLM,
     }
     # Built after _configure_process, so the key check and identity preflight pass before the token is read.
-    metaculus_client = build_mantic_client() if run_mode == "mantic" else None
-    if metaculus_client is not None:
-        # Two authenticated GETs, still before any spend. See docs/operations.md "Startup checks and robustness rules".
-        preflight_mantic_tournaments(metaculus_client, MANTIC_TOURNAMENT_ID)
+    mantic_client = build_mantic_client() if run_mode == "mantic" else None
+    if mantic_client is not None:
+        # Two authenticated GETs, still before any spend.
+        preflight_mantic_tournaments(mantic_client, MANTIC_TOURNAMENT_ID)
+    metaculus_client: MetaculusClient = mantic_client if mantic_client is not None else MetaculusClient()
+
+    if dry_run:
+        logger.info("DRY-RUN mode active (--dry-run/--no-publish): predictions and comments will NOT be published.")
+    if use_debate:
+        logger.info("DEBATE mode active: using forecaster-vs-fresh-critic debate engine (web/news search only).")
     template_bot = TemplateForecaster(
         research_reports_per_question=1,
         predictions_per_research_report=1,  # Ignored when 'forecasters' present
-        publish_reports_to_metaculus=True,
+        publish_reports_to_metaculus=not dry_run,
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         aggregation_strategy=AggregationStrategy.CONDITIONAL_STACKING,
         research_sink=research_sink,
         llms=llms,
         metaculus_client=metaculus_client,
+        debate_mode=use_debate,
+        debate_config=bot_profile.debate_config if use_debate else None,
     )
 
     # Installed before the first completion. See docs/operations.md "Credit telemetry and the refill floor".

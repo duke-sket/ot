@@ -117,6 +117,14 @@ run:
 run_mantic:
 	DONATED_OPENROUTER_KEY_ENABLED=false $(call RUN_UNBUFFERED,main.py --mode mantic)
 
+# Safe dry-run (no publishing) against Mantic Crucible using the debate engine.
+run_mantic_dry_run:
+	DONATED_OPENROUTER_KEY_ENABLED=false $(call RUN_UNBUFFERED,main.py --mode mantic --dry-run)
+
+# Safe dry-run (no publishing) on test questions using the debate engine.
+run_debate_test:
+	DONATED_OPENROUTER_KEY_ENABLED=false $(call RUN_UNBUFFERED,main.py --mode test_questions --debate --dry-run)
+
 # PAID and PUBLISHES (ask-first gate, see AGENTS.md): the one-question Mantic smoke run. The same
 # run as run_mantic, narrowed to the open post id(s) in POST (comma-separated): make run_mantic_one POST=650
 run_mantic_one:
@@ -297,119 +305,3 @@ probe_slugs:
 # Needs ARGS="--records <path>"; add --prior-records for checks 3-5 and --output for the new cohort.
 verify_pull:
 	uv run python scripts/verify_pull.py $(ARGS)
-
-# Cost per question off the telemetry archive (read-only + free; run sync_telemetry first): per
-# run (questions, charged $, $/question), per role ($/question, prompt and output tokens per
-# question, prompt-cache share, largest single prompt) and the week-over-week median $/question.
-# The question denominator is CREDIT_RUN_SUMMARY where a run has one, else its
-# FORECASTERS_SURVIVED lines. ARGS="--days 7" to narrow the window (default 30).
-cost_report:
-	uv run python scripts/cost_report.py $(ARGS)
-
-# Offline trace-review index (docs/trace_review.md): the newest round file plus a fresh, paced,
-# read-only pull of resolved questions and the bot's own comments, joined to telemetry and the
-# research archive, written to backtests/trace_index/. Free. Mantic needs MANTIC_TOKEN; without
-# it, ARGS="--platforms metaculus". ARGS="--skip-fresh-pull" makes no request at all.
-trace_index:
-	uv run python -m metaculus_bot.trace_review $(ARGS)
-
-# The trace-review app over that index, on localhost only. Free: it reads local files.
-review:
-	uv run streamlit run metaculus_bot/trace_review/app.py --server.address localhost --browser.gatherUsageStats false $(ARGS)
-
-probe_forecaster_timing:
-	uv run python scripts/probes/forecaster_timing_probe.py $(ARGS)
-
-# Agent forecaster probe, with publishing disabled. PAID (ask-first gate, see AGENTS.md): about
-# $1.20 per question with --loop-only and about $2.75 per question with all three forecasters.
-probe_agent_forecaster:
-	uv run python scripts/probes/agent_forecaster_probe.py $(ARGS)
-
-# Trigger-delivery watch: per bot workflow and per UTC day, how many `schedule` and
-# `workflow_dispatch` runs GitHub Actions ran and how they concluded, against the cron entries
-# in .github/workflows and the external dispatcher's cadence (2/h by default), flagging a day
-# whose dispatched runs fall short or whose cron delivery is below half. Read-only + free (one
-# `gh run list`; no dispatch, no LLM, no publish). ARGS="--days 14", ARGS="--expected-dispatch-per-hour 0".
-dispatch_watch:
-	uv run python scripts/dispatch_watch.py $(ARGS)
-
-# Replay the archived per-URL fetch outcomes through the unified fetch ladder's rung selection: for
-# each archived direct outcome, which rungs each LadderPolicy preset would consult and in what
-# order, plus any archived rescue (impersonate, rendered, derived_api, wayback, url_context) the new
-# dispatcher no longer attempts. Every rung is stubbed to decline, so nothing is dialed: read-only
-# and free, no network, no LLM, no publish. A LOCAL pre-merge check, never CI. Point --archive-dir
-# at a checkout that HAS the gitignored archive. ARGS="--format json", ARGS="--policy NAME",
-# ARGS="--limit 200".
-replay_ladder:
-	uv run python scripts/fetch_ladder_replay.py $(ARGS)
-
-# Idempotent setup of the cron-job.org jobs that dispatch the bot workflows twice an hour each
-# (GitHub delivers about 22% of scheduled cron firings, see docs/operations.md "Scheduling
-# reliability"; workflow_dispatch events are not dropped, and a run that finds no new question
-# spends nothing). The default is a DRY RUN: it prints the three job payloads with the GitHub
-# token redacted and, when CRONJOB_API_KEY and GH_DISPATCH_TOKEN are both set, the
-# create/update/unchanged plan from a read-only list of the account; it never writes.
-# ARGS="--apply" is PAID (ask-first gate, see AGENTS.md): it creates or changes a live schedule,
-# and every firing it adds is a paid, publishing bot run. It reconciles all three jobs, including Mantic.
-cronjob_dispatch_setup:
-	uv run python scripts/cronjob_dispatch_setup.py $(ARGS)
-
-# Download run-log artifacts + harvest telemetry only (no research sync). Same script
-# as sync_telemetry; kept as a named target for parity with download_research.
-download_run_logs:
-	uv run python scripts/download_run_logs.py $(ARGS)
-
-# Download artifacts + archive raw research-provider logs only (no other sync). Same
-# script as sync_raw_research; kept as a named target for parity with download_research.
-download_raw_research:
-	uv run python scripts/download_raw_research.py $(ARGS)
-
-# Backfill research from existing GitHub Actions logs (Nov 2025 onward).
-# Pass ARGS="--limit 100 --status completed" to customize.
-backfill_research:
-	uv run python scripts/backfill_research_from_logs.py $(ARGS)
-
-# Download research artifacts into the local archive + rebuild. Enumerates EVERY
-# research-* artifact (all run-workflows) via the complete paginated artifacts REST
-# endpoint, merges with backfill, dedups, and builds. Pass ARGS="--since-days N" to
-# scope, or ARGS="--rebuild-only" to rebuild from local data with no artifact fetch
-# (by_qid/ + backfill/ — offline and free, and it keeps the artifact records).
-download_research:
-	uv run python scripts/download_research.py $(ARGS)
-
-# Backfill from Metaculus bot comments (historical, covers full tournament).
-backfill_comments:
-	uv run python scripts/backfill_research_from_comments.py $(ARGS)
-
-# Check OpenRouter key balances. Pass ARGS="--key donated" or ARGS="--key personal"
-# to limit which key is queried (default: both).
-check_credits:
-	@uv run python -m metaculus_bot.check_openrouter_credits $(ARGS)
-
-backtest:
-	uv run python -m metaculus_bot.backtest $(ARGS)
-
-backtest_view:
-	uv run streamlit run metaculus_bot/backtest/analysis/viewer.py --server.address localhost --browser.gatherUsageStats false $(ARGS)
-
-# Symlink the gitignored artifact trees (backtests/, scratch/, benchmarks/, research_outputs/,
-# run_logs/) to the private sibling repo that carries them between machines. Free, offline, and
-# no LLM or research call. `artifacts_check` reports without changing anything; `artifacts_migrate`
-# is the one-time move on the machine that currently holds the data. See scripts/artifacts_link.sh
-# for why the artifacts live in a separate PRIVATE repo and why they are stored raw.
-artifacts_link:
-	@scripts/artifacts_link.sh
-
-artifacts_check:
-	@scripts/artifacts_link.sh --check
-
-artifacts_migrate:
-	@scripts/artifacts_link.sh --migrate
-
-# Commit everything pending in the private artifacts repo and push it; the secret hook guards the commit.
-ARTIFACTS_DIR ?= $(or $(METACULUS_BOT_ARTIFACTS_DIR),$(abspath ../metaculus-bot-artifacts))
-artifacts_push:
-	@scripts/artifacts_link.sh --check
-	git -C "$(ARTIFACTS_DIR)" add -A
-	git -C "$(ARTIFACTS_DIR)" diff --cached --quiet || git -C "$(ARTIFACTS_DIR)" commit --quiet -m "Sync artifacts"
-	git -C "$(ARTIFACTS_DIR)" push origin main
