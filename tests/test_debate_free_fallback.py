@@ -21,7 +21,8 @@ from metaculus_bot.debate_free_fallback import (
 from metaculus_bot.forecaster import TemplateForecaster
 from tests.test_debate import _make_binary_q
 
-F1, F2, F3 = DEFAULT_FREE_FALLBACK_MODELS[:3]
+F1 = DEFAULT_FREE_FALLBACK_MODELS[0]
+F2, F3 = "example/free-two:free", "example/free-three:free"
 NO_TOOLS = "example/text-only:free"
 PAID = "openai/gpt-5.6-sol"
 ANSWER = json.dumps({"probability": 0.2, "evidence_strength": "strong"})
@@ -325,7 +326,7 @@ async def test_no_tools_fallback_prefetches_tavily(api: API) -> None:
     result = await _complete()
     assert result.model == NO_TOOLS
     assert result.search_backend == "tavily-prefetched"
-    assert result.usage.web_searches == 2
+    assert result.usage.web_searches == 1
     assert api.sequence() == ["openai", PAID, F2, F1, NO_TOOLS]
     last = api.requests[-1]
     assert "tools" not in last
@@ -408,8 +409,7 @@ async def test_failed_question_does_not_hide_other_results(api: API, monkeypatch
 def test_per_bot_free_fallback_config(tmp_path: Path) -> None:
     assert get_bot_profile("bot_1").debate_config.free_fallback_models == DEFAULT_FREE_FALLBACK_MODELS
     second = get_bot_profile("bot_2").debate_config.free_fallback_models
-    assert second[0] == F2
-    assert set(second) == set(DEFAULT_FREE_FALLBACK_MODELS)
+    assert second == ("z-ai/glm-5.3:free",)
 
     path = tmp_path / "bots.toml"
     path.write_text('[bots.bot_1]\nfree_fallback_models = ["example/custom:free"]\n')

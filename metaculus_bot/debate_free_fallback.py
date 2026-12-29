@@ -217,16 +217,9 @@ async def get_free_models() -> list[FreeModel]:
 
 
 def order_free_models(catalog: list[FreeModel], preferred: tuple[str, ...]) -> list[str]:
-    """Configured models first, then other live free models (reasoning models and larger contexts first)."""
-    if not preferred:
-        return []
-    available = {m.id: m for m in catalog}
-    ordered = [m for m in dict.fromkeys(preferred) if m in available]
-    others = sorted(
-        (m for m in catalog if m.id not in ordered and "toolcall" not in m.id and not m.id.startswith("~")),
-        key=lambda m: (not m.reasoning, -m.context_length, m.id),
-    )
-    return ordered + [m.id for m in others]
+    """Only the configured free models, in order, if the live catalog confirms they are free."""
+    available = {m.id for m in catalog}
+    return [m for m in dict.fromkeys(preferred) if m in available]
 
 
 def free_model_blocked(model: str) -> bool:

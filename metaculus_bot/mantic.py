@@ -209,13 +209,11 @@ class ManticClient(MetaculusClient):
             ) from exc
 
 
-def build_mantic_client() -> ManticClient:
-    """Build the client on the operator's personal Mantic bot token; fail shut before any request."""
-    token = os.environ.get(MANTIC_TOKEN_ENV)
+def build_mantic_client(token_env: str = MANTIC_TOKEN_ENV) -> ManticClient:
+    """Build the client on this bot's personal Mantic token; fail shut before any request."""
+    token = os.environ.get(token_env, "").strip()
     if not token:
-        raise RuntimeError(
-            f"{MANTIC_TOKEN_ENV} is not set; a Mantic run needs the operator's personal Mantic bot token"
-        )
+        raise RuntimeError(f"{token_env} is not set; a Mantic run needs the operator's personal Mantic bot token")
     return ManticClient(token=token)
 
 

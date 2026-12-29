@@ -26,6 +26,27 @@ class BotProfile:
     metaculus_token_env: str
     mantic_token_env: str
     debate_config: DebateConfig
+    metaculus_comment_text: str = "OracleDeckv1"
+    mantic_comment_text: str = "Tudeap"
+
+    def comment_for(self, platform: str) -> str:
+        return self.mantic_comment_text if platform == "mantic" else self.metaculus_comment_text
+
+
+def _comment_texts(bot_id: str, raw: Any) -> tuple[str, str]:
+    defaults = {
+        "metaculus": "Tude" if bot_id == "bot_2" else "OracleDeckv1",
+        "mantic": "Tude" if bot_id == "bot_2" else "Tudeap",
+    }
+    if raw is None:
+        return defaults["metaculus"], defaults["mantic"]
+    if not isinstance(raw, dict) or set(raw) - set(defaults):
+        raise ValueError(f"Bot profile {bot_id!r}: comment_text must be a table with metaculus and/or mantic")
+    merged = {**defaults, **raw}
+    for platform, text in merged.items():
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"Bot profile {bot_id!r}: comment_text.{platform} must be a non-empty string")
+    return merged["metaculus"], merged["mantic"]
 
 
 def load_bot_profiles(config_path: Path | None = None) -> dict[str, BotProfile]:
@@ -41,7 +62,7 @@ def load_bot_profiles(config_path: Path | None = None) -> dict[str, BotProfile]:
     for bot_id, entry in bots_section.items():
         if not isinstance(entry, dict):
             continue
-        critics_raw = entry.get("critic_models", ["gpt-5.5"])
+        critics_raw = entry.get("critic_models", ["gpt-5.6-sol"])
         critic_models = tuple(str(m).strip() for m in critics_raw if str(m).strip())
         if not critic_models:
             raise ValueError(f"Bot profile {bot_id!r} must define at least one critic model")
@@ -64,14 +85,17 @@ def load_bot_profiles(config_path: Path | None = None) -> dict[str, BotProfile]:
                 entry.get("prediction_markets_enabled", base_env.prediction_markets_enabled)
             ),
             tavily_default_topic=base_env.tavily_default_topic,
-            tavily_max_results=base_env.tavily_max_results,
+            tavily_max_results=entry.get("tavily_max_results", base_env.tavily_max_results),
             max_search_calls_per_turn=base_env.max_search_calls_per_turn,
             request_timeout_s=base_env.request_timeout_s,
             extremize_k=entry.get("extremize_k", base_env.extremize_k),
             free_fallback_models=tuple(m.strip() for m in free_raw),
         )
+        metaculus_comment, mantic_comment = _comment_texts(bot_id, entry.get("comment_text"))
         profiles[bot_id] = BotProfile(
             bot_id=bot_id,
+            metaculus_comment_text=metaculus_comment,
+            mantic_comment_text=mantic_comment,
             description=str(entry.get("description", "")),
             metaculus_token_env=str(entry.get("metaculus_token_env", "METACULUS_TOKEN")),
             mantic_token_env=str(entry.get("mantic_token_env", "MANTIC_TOKEN")),

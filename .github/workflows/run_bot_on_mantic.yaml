@@ -1,4 +1,4 @@
-# Forecast on Mantic tournament — single bot (bot_1 config) forecaster-vs-fresh-critic debate workflow.
+# Forecast on Mantic tournament — dual-bot (bot_1 / bot_2) forecaster-vs-fresh-critic debate workflow.
 # Per-bot models and agreement thresholds live in bots_config.toml.
 # Research sources: Tavily news search + existing prediction-market snapshot ONLY.
 # Scheduled every 30 minutes (UTC); scheduled runs publish. Manual runs default to dry-run.
@@ -23,12 +23,16 @@ jobs:
   forecast_job:
     outputs:
       title: ${{ steps.run_summary.outputs.title }}
-    name: Forecast (bot_1)
+    name: Forecast (${{ matrix.bot_id }})
     runs-on: ubuntu-latest
     timeout-minutes: 80
     concurrency:
-      group: ${{ github.workflow }}-bot_1
+      group: ${{ github.workflow }}-${{ matrix.bot_id }}
       cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        bot_id: [bot_1, bot_2]
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
@@ -55,20 +59,21 @@ jobs:
         timeout-minutes: 70
         run: |
           mkdir -p run_logs
-          EXTRA_ARGS=(--bot-id "bot_1")
+          EXTRA_ARGS=(--bot-id "${{ matrix.bot_id }}")
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" != "false" ]; then
             EXTRA_ARGS+=(--dry-run)
           fi
           if [ -n "${{ inputs.only_posts }}" ]; then
             EXTRA_ARGS+=(--only-posts "${{ inputs.only_posts }}")
           fi
-          uv run --frozen --no-dev python main.py --mode mantic "${EXTRA_ARGS[@]}" 2>&1 | tee "run_logs/run_${GITHUB_RUN_ID}_bot_1_$(date -u +%Y%m%dT%H%M%SZ).log"
+          uv run --frozen --no-dev python main.py --mode mantic "${EXTRA_ARGS[@]}" 2>&1 | tee "run_logs/run_${GITHUB_RUN_ID}_${{ matrix.bot_id }}_$(date -u +%Y%m%dT%H%M%SZ).log"
         env:
           PYTHONUNBUFFERED: '1'
-          BOT_ID: bot_1
-          FORECAST_RUN_STATUS_PATH: run_logs/status_bot_1.json
-          # All 6 required secrets wired into every Metaculus and Mantic bot workflow.
+          BOT_ID: ${{ matrix.bot_id }}
+          FORECAST_RUN_STATUS_PATH: run_logs/status_${{ matrix.bot_id }}.json
+          # All 7 required secrets wired into every Metaculus and Mantic bot workflow.
           MANTIC_TOKEN: ${{ secrets.MANTIC_TOKEN }}
+          MANTIC_TOKEN_2: ${{ secrets.MANTIC_TOKEN_2 }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           METACULUS_TOKEN_2: ${{ secrets.METACULUS_TOKEN_2 }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -97,7 +102,7 @@ jobs:
         timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
-          name: research-${{ github.run_id }}-bot_1
+          name: research-${{ github.run_id }}-${{ matrix.bot_id }}
           path: |
             research_outputs/
             run_logs/
@@ -109,7 +114,7 @@ jobs:
         timeout-minutes: 5
         run: |
           if [ -f scripts/forecast_run_summary.py ]; then
-            python3 scripts/forecast_run_summary.py --status "run_logs/status_bot_1.json"
+            python3 scripts/forecast_run_summary.py --status "run_logs/status_${{ matrix.bot_id }}.json"
           else
             echo 'Forecast status unknown: checkout/setup failed; no source, model, or publication evidence.' >> "$GITHUB_STEP_SUMMARY"
             echo 'title=Forecast status unknown; checkout/setup failed' >> "$GITHUB_OUTPUT"

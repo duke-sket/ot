@@ -17,6 +17,7 @@ from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 from playwright._impl._browser_type import BrowserType as PlaywrightBrowserType
 
 from metaculus_bot import cli as cli_module
+from metaculus_bot import publish_hardening
 from metaculus_bot.account_identity import AccountIdentity
 from metaculus_bot.constants import MANTIC_BOT_USER_ID, METACULUS_BOT_USER_ID
 from metaculus_bot.credit_telemetry import reset_donated_key_state_cache
@@ -654,3 +655,12 @@ def _reset_debate_fallback_state() -> Iterator[None]:
     reset_fallback_state()
     yield
     reset_fallback_state()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_published_comment_texts() -> Iterator[None]:
+    previous = dict(publish_hardening._active_comment_texts)
+    publish_hardening._active_comment_texts.clear()
+    yield
+    publish_hardening._active_comment_texts.clear()
+    publish_hardening._active_comment_texts.update(previous)

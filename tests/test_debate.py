@@ -395,10 +395,14 @@ def test_bot_profiles_load_dual_bot_config_and_token_routing(monkeypatch: pytest
     b2 = get_bot_profile("bot_2")
 
     assert b1.debate_config.forecaster_model == "gpt-5.6-sol"
-    assert b1.debate_config.critic_models == ("gpt-5.5",)
+    assert b1.debate_config.critic_models == ("gpt-5.6-sol",)
+    assert b1.mantic_token_env == "MANTIC_TOKEN"
     assert b1.metaculus_token_env == "METACULUS_TOKEN"
 
-    assert b2.debate_config.forecaster_model == "gpt-5.5"
+    assert b2.debate_config.forecaster_model == "gpt-5.6-sol"
+    assert b2.mantic_token_env == "MANTIC_TOKEN_2"
+    assert b1.debate_config.extremize_k == 1.3
+    assert b2.debate_config.extremize_k == 1.2
     assert b2.debate_config.critic_models == ("gpt-5.6-sol",)
     assert b2.metaculus_token_env == "METACULUS_TOKEN_2"
     assert b2.debate_config.binary_agreement_pp < b1.debate_config.binary_agreement_pp

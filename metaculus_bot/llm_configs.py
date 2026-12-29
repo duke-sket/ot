@@ -397,5 +397,5 @@ DISAGREEMENT_ANALYZER_LLM: GeneralLlm = build_llm_with_openrouter_fallback(
 #   OpenAI Responses API: gpt-5.6-sol, gpt-5.5
 #   OpenRouter API:       openai/gpt-5.6-sol, openai/gpt-5.5
 DEBATE_FORECASTER_MODEL: str = "gpt-5.6-sol"
-DEBATE_CRITIC_MODELS: tuple[str, ...] = ("gpt-5.5", "gpt-5.6-sol")
+DEBATE_CRITIC_MODELS: tuple[str, ...] = ("gpt-5.6-sol",)
 DEBATE_MAX_ROUNDS: int = 5

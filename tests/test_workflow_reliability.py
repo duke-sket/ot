@@ -473,16 +473,10 @@ class TestManticWorkflowSpendsOnlyPersonalKeys:
             raw = (_REPO_ROOT / rel_path).read_text()
             for secret_name in required_secrets:
                 assert f"secrets.{secret_name}" in raw, f"{rel_path} missing secrets.{secret_name}"
-            if rel_path == self.mantic_rel_path:
-                job = _workflow(rel_path)["jobs"]["forecast_job"]
-                assert "strategy" not in job
-                assert "matrix." not in raw
-                assert '--bot-id "bot_1"' in raw
-                expected_bot = "bot_1"
-            else:
-                assert "bot_id: [bot_1, bot_2]" in raw, f"{rel_path} missing dual-bot matrix"
-                expected_bot = "${{ matrix.bot_id }}"
+            assert "bot_id: [bot_1, bot_2]" in raw, f"{rel_path} missing dual-bot matrix"
+            expected_bot = "$" + "{{ matrix.bot_id }}"
             if rel_path != ".github/workflows/run_bot_on_metaculus_cup.yaml":
+                assert "secrets.MANTIC_TOKEN_2" in raw
                 workflow = _workflow(rel_path)
                 job = workflow["jobs"]["forecast_job"]
                 assert job["concurrency"] == {

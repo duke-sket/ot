@@ -64,7 +64,7 @@ from metaculus_bot.mantic import (
     preflight_mantic_tournaments,
     reset_post_drop_count,
 )
-from metaculus_bot.publish_hardening import apply_publish_hardening
+from metaculus_bot.publish_hardening import apply_publish_hardening, set_published_comment_texts
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from metaculus_bot.run_status import RUN_STATUS, record_cli_failure, write_run_status_from_environment
 
@@ -449,6 +449,10 @@ def _run_cli() -> None:  # noqa: PLR0914
     """
     run_mode, only_posts, dry_run, use_debate, bot_id = _parse_cli_args()
     bot_profile = get_bot_profile(bot_id)
+    set_published_comment_texts(
+        metaculus=bot_profile.comment_for("metaculus"),
+        mantic=bot_profile.comment_for("mantic"),
+    )
     if run_mode != "mantic":
         activate_bot_metaculus_token(bot_profile)
     _configure_process(run_mode)
@@ -480,7 +484,7 @@ def _run_cli() -> None:  # noqa: PLR0914
         "researcher": RESEARCHER_LLM,
     }
     # Built after _configure_process, so the key check and identity preflight pass before the token is read.
-    mantic_client = build_mantic_client() if run_mode == "mantic" else None
+    mantic_client = build_mantic_client(bot_profile.mantic_token_env) if run_mode == "mantic" else None
     if mantic_client is not None:
         # Two authenticated GETs, still before any spend.
         preflight_mantic_tournaments(mantic_client, MANTIC_TOURNAMENT_ID)

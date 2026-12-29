@@ -72,8 +72,9 @@ jobs:
           PYTHONUNBUFFERED: '1'
           BOT_ID: ${{ matrix.bot_id }}
           FORECAST_RUN_STATUS_PATH: run_logs/status_${{ matrix.bot_id }}.json
-          # All 6 required secrets wired into every Metaculus and Mantic bot workflow.
+          # All 7 required secrets wired into every Metaculus and Mantic bot workflow.
           MANTIC_TOKEN: ${{ secrets.MANTIC_TOKEN }}
+          MANTIC_TOKEN_2: ${{ secrets.MANTIC_TOKEN_2 }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           METACULUS_TOKEN_2: ${{ secrets.METACULUS_TOKEN_2 }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

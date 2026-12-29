@@ -22,6 +22,7 @@ search — Tavily news/web search via a single ``tavily_search`` function tool w
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import math
@@ -79,23 +80,13 @@ STANDARD_PERCENTILES: tuple[int, ...] = (10, 20, 40, 60, 80, 90)
 # OpenRouter responses include exact USD cost directly in usage.cost.
 _APPROX_PRICE_PER_M_TOKENS: dict[str, tuple[float, float]] = {
     "gpt-5.6-sol": (2.50, 15.00),
-    "gpt-5.5": (2.00, 12.00),
 }
 
 _MODEL_TO_OPENROUTER: dict[str, str] = {
     "gpt-5.6-sol": "openai/gpt-5.6-sol",
-    "gpt-5.5": "openai/gpt-5.5",
 }
 
-DEFAULT_FREE_FALLBACK_MODELS: tuple[str, ...] = (
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
-    "z-ai/glm-5.3:free",
-    "google/gemma-4-31b-it:free",
-    "prime-intellect/intellect-4:free",
-    "google/gemma-4-26b-a4b-it:free",
-    "nvidia/nemotron-3.5-lightning:free",
-    "nvidia/nemotron-3.5-super-vl:free",
-)
+DEFAULT_FREE_FALLBACK_MODELS: tuple[str, ...] = ("z-ai/glm-5.3:free",)
 
 TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 
@@ -122,12 +113,6 @@ TAVILY_FUNCTION_SCHEMA: dict[str, Any] = {
                 "type": "string",
                 "enum": ["day", "week", "month", "year"],
                 "description": "Optional recency filter.",
-            },
-            "max_results": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 8,
-                "description": "Number of results to return (default 5).",
             },
         },
         "required": ["query"],
@@ -177,7 +162,7 @@ class DebateConfig:
 
     bot_id: str = "bot_1"
     forecaster_model: str = "gpt-5.6-sol"
-    critic_models: tuple[str, ...] = ("gpt-5.5", "gpt-5.6-sol")
+    critic_models: tuple[str, ...] = ("gpt-5.6-sol",)
     max_rounds: int = 5
     provider_order: tuple[ProviderName, ...] = ("openai", "openrouter")
     # Agreement thresholds per question type
@@ -188,8 +173,8 @@ class DebateConfig:
     tavily_enabled: bool = True
     prediction_markets_enabled: bool = True
     tavily_default_topic: SearchTopic = "news"
-    tavily_max_results: int = 5
-    max_search_calls_per_turn: int = 3
+    tavily_max_results: int = 4
+    max_search_calls_per_turn: int = 1
     request_timeout_s: float = 180.0
     # Maximum sharpening of the final aggregate; 1.0 disables sharpening.
     extremize_k: float = 1.3
@@ -200,6 +185,14 @@ class DebateConfig:
         k = self.extremize_k
         if isinstance(k, bool) or not isinstance(k, (int, float)) or not math.isfinite(k) or not 1.0 <= k <= 2.0:
             raise ValueError(f"extremize_k must be a number between 1.0 and 2.0 (got {k!r})")
+        if self.max_search_calls_per_turn != 1:
+            raise ValueError("max_search_calls_per_turn must be 1")
+        if (
+            isinstance(self.tavily_max_results, bool)
+            or not isinstance(self.tavily_max_results, int)
+            or not 1 <= self.tavily_max_results <= 5
+        ):
+            raise ValueError("tavily_max_results must be an integer between 1 and 5")
         models: Any = self.free_fallback_models
         if not isinstance(models, tuple) or any(
             not isinstance(m, str) or not m.endswith(":free") or len(m) <= len(":free") for m in models
@@ -211,7 +204,7 @@ class DebateConfig:
         forecaster = os.environ.get("DEBATE_FORECASTER_MODEL", "").strip() or "gpt-5.6-sol"
         critics_raw = os.environ.get("DEBATE_CRITIC_MODELS", "").strip()
         critic_models = (
-            tuple(m.strip() for m in critics_raw.split(",") if m.strip()) if critics_raw else ("gpt-5.5", "gpt-5.6-sol")
+            tuple(m.strip() for m in critics_raw.split(",") if m.strip()) if critics_raw else ("gpt-5.6-sol",)
         )
         tavily_flag = os.environ.get("DEBATE_TAVILY_ENABLED", "true").strip().lower() not in {"0", "false", "no", "off"}
         pm_flag = os.environ.get("PREDICTION_MARKETS_ENABLED", "true").strip().lower() not in {
@@ -231,7 +224,7 @@ class DebateConfig:
             numeric_agreement_rel=_env_float("DEBATE_NUMERIC_AGREEMENT_REL", 0.12),
             tavily_enabled=tavily_flag,
             prediction_markets_enabled=pm_flag,
-            max_search_calls_per_turn=max(1, _env_int("DEBATE_MAX_SEARCH_CALLS_PER_TURN", 3)),
+            max_search_calls_per_turn=1,
             extremize_k=_env_float("DEBATE_EXTREMIZE_K", 1.3),
         )
 
@@ -420,6 +413,31 @@ def _prefetch_query(messages: list[dict[str, str]]) -> str:
     return next((m.get("content", "")[:300] for m in messages if m.get("content")), "current news")
 
 
+@dataclass
+class _SearchTurn:
+    used: int = 0
+    actual: int = 0
+    reported: int = 0
+    results: list[str] = field(default_factory=list)
+
+
+_SEARCH_TURN: contextvars.ContextVar[_SearchTurn | None] = contextvars.ContextVar("debate_search_turn", default=None)
+
+
+def _messages_with_turn_results(messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    turn = _SEARCH_TURN.get()
+    if turn is None or not turn.results:
+        return messages
+    content = (
+        "This turn's Tavily search was already used. Do not search again. Previous search results:"
+        + chr(10)
+        + chr(10).join(turn.results)
+    )
+    if any(m.get("content") == content for m in messages):
+        return messages
+    return [*messages, {"role": "user", "content": content}]
+
+
 class DebateWebSearchClient:
     """Calls OpenAI or OpenRouter with Tavily news search (or native web search fallback).
 
@@ -429,6 +447,8 @@ class DebateWebSearchClient:
 
     def __init__(self, config: DebateConfig) -> None:
         self._config = config
+        # One client serves one debate, so this cache is scoped to a single question.
+        self._search_cache: dict[str, str] = {}
 
     def _available_providers(self) -> list[ProviderName]:
         providers: list[ProviderName] = []
@@ -445,6 +465,33 @@ class DebateWebSearchClient:
         return os.environ.get("TAVILY_API_KEY", "").strip()
 
     async def complete(
+        self,
+        *,
+        model: str,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+    ) -> ModelTurnResponse:
+        turn = _SEARCH_TURN.get()
+        owns_turn = turn is None
+        token = _SEARCH_TURN.set(_SearchTurn()) if owns_turn else None
+        try:
+            turn = _SEARCH_TURN.get()
+            assert turn is not None
+            if turn.results:
+                messages = [
+                    *messages,
+                    {
+                        "role": "user",
+                        "content": "This turn's Tavily search was already used. Do not search again. "
+                        "Previous search results:\n" + "\n".join(turn.results),
+                    },
+                ]
+            return await self._complete_with_fallback(model=model, system_prompt=system_prompt, messages=messages)
+        finally:
+            if token is not None:
+                _SEARCH_TURN.reset(token)
+
+    async def _complete_with_fallback(
         self,
         *,
         model: str,
@@ -482,7 +529,9 @@ class DebateWebSearchClient:
                     str(exc)[:240],
                 )
                 errors.append(f"{provider}: {type(exc).__name__}: {exc}")
+                messages = _messages_with_turn_results(messages)
             else:
+                self._record_turn_searches(resp)
                 logger.info(
                     "DEBATE_MODEL bot=%s provider=%s model=%s search=%s searches=%d",
                     self._config.bot_id,
@@ -501,6 +550,7 @@ class DebateWebSearchClient:
             raise DebateModelsUnavailableError(
                 f"All debate providers failed for model={model}, including free fallback: {str(exc)[:2000]}"
             ) from exc
+        self._record_turn_searches(resp)
         logger.info(
             "DEBATE_MODEL bot=%s provider=%s model=%s search=%s searches=%d",
             self._config.bot_id,
@@ -588,20 +638,16 @@ class DebateWebSearchClient:
         logger.warning("DEBATE_FREE_NO_TOOLS: prefetching Tavily results and using free models without tools")
         tavily_key = self._tavily_key()
         research = ""
-        searches = 0
         if tavily_key:
             query = _prefetch_query(messages)
-            research = await self._run_tavily_tool(
-                json.dumps({"query": query, "topic": "general", "max_results": self._config.tavily_max_results}),
-                tavily_key,
-            )
-            searches = 1
-            recent = await self._run_tavily_tool(
-                json.dumps({"query": query, "topic": "news", "max_results": self._config.tavily_max_results}),
-                tavily_key,
-            )
-            searches += 1
-            research = f"Web results: {research}\nNews results: {recent}"
+            turn = _SEARCH_TURN.get()
+            if turn is not None and turn.results:
+                research = "\n".join(turn.results)
+            else:
+                research = await self._run_tavily_tool(
+                    json.dumps({"query": query, "topic": "general"}),
+                    tavily_key,
+                )
 
         prompt = (
             system_prompt + "\n\nNo search tools are available for this turn. Do not call any tools. "
@@ -638,7 +684,6 @@ class DebateWebSearchClient:
                 if get_fallback_state().free_daily_exhausted:
                     break
                 continue
-            resp.usage.web_searches += searches
             resp.search_backend = "tavily-prefetched" if tavily_key else "none"
             return resp
         raise DebateModelsUnavailableError("; ".join(errors) or "No free models available")
@@ -663,7 +708,11 @@ class DebateWebSearchClient:
             usage = UsageStats()
             for _ in range(self._config.max_search_calls_per_turn + 3):
                 kwargs: dict[str, Any] = {"model": model, "messages": chat_messages}
-                if use_tools and usage.web_searches < self._config.max_search_calls_per_turn:
+                if (
+                    use_tools
+                    and not self._searches_exhausted()
+                    and usage.web_searches < self._config.max_search_calls_per_turn
+                ):
                     kwargs["tools"] = [{"type": "function", "function": TAVILY_FUNCTION_SCHEMA}]
                 # Enforce a wall-clock limit even if the provider keeps sending keepalive bytes.
                 async with asyncio.timeout(min(self._config.request_timeout_s, 120.0)):
@@ -724,32 +773,72 @@ class DebateWebSearchClient:
                 content = await self._run_tavily_tool(function["arguments"] or "{}", self._tavily_key())
             chat_messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
 
+    @staticmethod
+    def _record_turn_searches(resp: ModelTurnResponse) -> None:
+        turn = _SEARCH_TURN.get()
+        if turn is not None:
+            resp.usage.web_searches = turn.actual - turn.reported
+            turn.reported = turn.actual
+
+    def _searches_exhausted(self) -> bool:
+        turn = _SEARCH_TURN.get()
+        return turn is not None and turn.used >= self._config.max_search_calls_per_turn
+
     async def _run_tavily_tool(self, raw_arguments: str, api_key: str) -> str:
         try:
             args = json.loads(raw_arguments) if raw_arguments else {}
         except json.JSONDecodeError:
             repaired = json_repair.loads(raw_arguments)
             args = repaired if isinstance(repaired, dict) else {}
+        if not isinstance(args, dict):
+            args = {}
 
         query = str(args.get("query", "")).strip()
         if not query:
             return json.dumps({"error": "Missing required search query.", "results": []})
+        key = " ".join(query.casefold().split())
+        turn = _SEARCH_TURN.get()
+        if key in self._search_cache:
+            result_text = self._search_cache[key]
+            if turn is not None:
+                # Reusing cached results still completes this turn's single search.
+                turn.used = min(self._config.max_search_calls_per_turn, turn.used + 1)
+                turn.results.append(result_text)
+            logger.info("DEBATE_TAVILY_CACHE hit")
+            return result_text
+        if turn is not None and turn.used >= self._config.max_search_calls_per_turn:
+            return json.dumps(
+                {
+                    "notice": "Search limit reached for this turn. Use the available results and produce your final forecast.",
+                    "results": [],
+                    "previous_results": turn.results,
+                }
+            )
+
         topic_raw = str(args.get("topic", self._config.tavily_default_topic)).strip().lower()
         topic: SearchTopic = "general" if topic_raw == "general" else "news"
         time_range = args.get("time_range")
-        max_results = args.get("max_results", self._config.tavily_max_results)
         try:
             result = await tavily_search(
                 api_key=api_key,
                 query=query,
                 topic=topic,
                 time_range=str(time_range) if time_range else None,
-                max_results=int(max_results),
+                max_results=self._config.tavily_max_results,
             )
-            return json.dumps(result)
+            result_text = json.dumps(result)
         except (aiohttp.ClientError, TimeoutError, RuntimeError, ValueError) as exc:
             logger.warning("Tavily search failed for query=%r: %s", query, exc)
-            return json.dumps({"error": f"Tavily search error: {exc}", "results": []})
+            result_text = json.dumps({"error": f"Tavily search error: {exc}", "results": []})
+        finally:
+            if turn is not None:
+                turn.used += 1
+                turn.actual += 1
+        # Cache failed searches too, so a failing service is not queried repeatedly for the same text.
+        self._search_cache[key] = result_text
+        if turn is not None:
+            turn.results.append(result_text)
+        return result_text
 
     async def _complete_openai(  # noqa: PLR0914
         self,
@@ -775,11 +864,11 @@ class DebateWebSearchClient:
                 model=openai_model,
                 instructions=system_prompt,
                 input=cast(Any, input_items),
-                tools=cast(Any, tools),
+                tools=cast(Any, [] if self._searches_exhausted() else tools),
             )
             self._accumulate_openai_usage(usage, openai_model, resp)
 
-            searches_done = 0
+            searches_done = self._config.max_search_calls_per_turn if self._searches_exhausted() else 0
             while True:
                 fn_calls = [
                     item
@@ -891,7 +980,7 @@ class DebateWebSearchClient:
 
         if tavily_key:
             tools: list[dict[str, Any]] = [{"type": "function", "function": TAVILY_FUNCTION_SCHEMA}]
-            searches_done = 0
+            searches_done = self._config.max_search_calls_per_turn if self._searches_exhausted() else 0
             while True:
                 kwargs: dict[str, Any] = {
                     "model": or_model,
@@ -1026,7 +1115,7 @@ DECISIVE_FORECASTING_GUIDANCE = (
 FORECASTER_SYSTEM_PROMPT = (
     "You are an expert calibrated superforecaster competing in a forecasting tournament. "
     "You have access ONLY to web/news search to gather up-to-date facts, base rates, and "
-    "recent developments. Be rigorous, avoid anchoring on headlines, check base rates and "
+    "recent developments. Use at most one search per turn; skip searching if the available information is sufficient. Be rigorous, avoid anchoring on headlines, check base rates and "
     "resolution criteria carefully, and always end your response with the exact JSON block requested. "
     + DECISIVE_FORECASTING_GUIDANCE
 )
@@ -1036,7 +1125,7 @@ CRITIC_SYSTEM_PROMPT = (
     "You have NO prior conversation history — evaluate the question and the proposed forecast "
     "from scratch. Use web/news search to verify key factual claims, look for overlooked "
     "evidence, base rates, edge cases, or resolution-criteria traps, and then propose your own "
-    "calibrated forecast. Do not agree out of politeness, and do not disagree for the sake of it: "
+    "calibrated forecast. Use at most one search per turn; skip searching if the available information is sufficient. Do not agree out of politeness, and do not disagree for the sake of it: "
     "if the forecaster's number is well-calibrated, say so and propose a close number; if it has "
     "blind spots, explain them crisply and give your independent estimate. Always end your "
     "response with the exact JSON block requested. Check specifically whether the forecaster "
@@ -1595,6 +1684,23 @@ async def _call_and_parse(
     messages: list[dict[str, str]],
 ) -> tuple[ModelTurnResponse, PredictionValue]:
     """Call model and parse prediction, retrying once if JSON formatting failed."""
+    token = _SEARCH_TURN.set(_SearchTurn())
+    try:
+        return await _call_and_parse_turn(
+            client=client, question=question, model=model, system_prompt=system_prompt, messages=messages
+        )
+    finally:
+        _SEARCH_TURN.reset(token)
+
+
+async def _call_and_parse_turn(
+    *,
+    client: DebateModelClient,
+    question: MetaculusQuestion,
+    model: str,
+    system_prompt: str,
+    messages: list[dict[str, str]],
+) -> tuple[ModelTurnResponse, PredictionValue]:
     resp = await client.complete(model=model, system_prompt=system_prompt, messages=messages)
     try:
         pred = parse_prediction(question, resp.text)

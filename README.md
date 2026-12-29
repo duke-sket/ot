@@ -10,27 +10,36 @@ This fork (`duke-sket/mantic-debate-bot`) keeps the upstream No-Stream forecasti
    - **Binary:** absolute probability difference `|p_f - p_c| <= binary_agreement_pp` (default `0.04` for `bot_1`, `0.025` for `bot_2`).
    - **Multiple Choice:** Total Variation Distance `0.5 * sum(|p_f(i) - p_c(i)|) <= mc_agreement_tvd` (default `0.05` for `bot_1`, `0.035` for `bot_2`).
    - **Numeric / Discrete:** mean absolute percentile difference across `P10, P20, P40, P60, P80, P90` normalized by average `P10–P90` spread `<= numeric_agreement_rel` (default `0.12` for `bot_1`, `0.08` for `bot_2`).
-4. **Final Prediction, Sharpening, and Brief Comment:** If the forecaster and critic agree, the bot takes their midpoint; otherwise, after `max_rounds` (5), it takes the average of their final estimates. It then sharpens this aggregate using `extremize_k` from `bots_config.toml` (`bot_1`: 1.3, `bot_2`: 1.2). Binary forecasts are sharpened on the log-odds scale, multiple-choice probabilities are raised to a power and renormalized, and numeric distributions are narrowed modestly around their median. Moderate evidence and later agreement reduce the sharpening; weak evidence or no agreement leaves the aggregate unchanged. Final binary forecasts stay within 2%–98%, each multiple-choice option gets at least 1%, and numeric forecasts keep the existing tail floors. Posted comments remain brief: final forecast, one line of key drivers, and one line on debate convergence.
+4. **Final Prediction, Sharpening, and Brief Comment:** If the forecaster and critic agree, the bot takes their midpoint; otherwise, after `max_rounds` (5), it takes the average of their final estimates. It then sharpens this aggregate using `extremize_k` from `bots_config.toml` (`bot_1`: 1.3, `bot_2`: 1.2). Binary forecasts are sharpened on the log-odds scale, multiple-choice probabilities are raised to a power and renormalized, and numeric distributions are narrowed modestly around their median. Moderate evidence and later agreement reduce the sharpening; weak evidence or no agreement leaves the aggregate unchanged. Final binary forecasts stay within 2%–98%, each multiple-choice option gets at least 1%, and numeric forecasts keep the existing tail floors. Every posted comment body is exactly the per-bot, per-platform `comment_text` from `bots_config.toml`, with no extra text.
 5. **Research Policy:** Only **Tavily news search** (the sole tool exposed to every debate call) and the **prediction-market snapshot** are enabled by default. AskNews, native model web search, financial data, resolution-source fetching, time-series anchors, and agentic gap-fill are turned off by default.
 
 ### Dual-Bot Configuration (`bots_config.toml`)
 
 All per-bot settings live in a single file at the repo root: [`bots_config.toml`](bots_config.toml).
 
-| Bot ID | Metaculus Token Env | Forecaster Model | Fresh Critic Model(s) | Binary / MC / Numeric Thresholds |
-|---|---|---|---|---|
-| `bot_1` | `METACULUS_TOKEN` | `gpt-5.6-sol` | `gpt-5.5` | `4.0pp` / `0.05 TVD` / `0.12 rel` |
-| `bot_2` | `METACULUS_TOKEN_2` | `gpt-5.5` | `gpt-5.6-sol` | `2.5pp` / `0.035 TVD` / `0.08 rel` |
+| Bot ID | Metaculus Token Env | Mantic Token Env | Forecaster Model | Fresh Critic Model(s) | Binary / MC / Numeric Thresholds |
+|---|---|---|---|---|---|
+| `bot_1` | `METACULUS_TOKEN` | `MANTIC_TOKEN` | `gpt-5.6-sol` | `gpt-5.6-sol` | `4.0pp` / `0.05 TVD` / `0.12 rel` |
+| `bot_2` | `METACULUS_TOKEN_2` | `MANTIC_TOKEN_2` | `gpt-5.6-sol` | `gpt-5.6-sol` | `2.5pp` / `0.035 TVD` / `0.08 rel` |
 
-Providers default to OpenAI Responses API (`gpt-5.6-sol`, `gpt-5.5`) with automatic fallback to OpenRouter (`openai/gpt-5.6-sol`, `openai/gpt-5.5`) on provider errors.
+Providers default to OpenAI Responses API (`gpt-5.6-sol`) for every role on both bots, with automatic fallback to paid OpenRouter (`openai/gpt-5.6-sol`) on provider errors. The bots differ in their final sharpening (`extremize_k`) and agreement thresholds.
 
-If both paid providers are exhausted (OpenAI quota or billing errors, OpenRouter HTTP 402 or key limits, or persistent HTTP 429 after retries), the debate switches to free OpenRouter models. The bot checks the live OpenRouter model catalog and tries the per-bot ordered list free_fallback_models, using only zero-priced models that support the tavily_search tool. If one is rate-limited, it tries the next. If no tool-capable free model works, it prefetches Tavily results into the prompt and uses a free model without tools. An empty list disables this fallback. Exhausted providers are skipped for the rest of that run and tried again on the next run. FORCE_FREE_FALLBACK=1 forces the free path. Each forecast logs the model and provider used for every turn. If no model completes a debate after switching to free models, the bot skips that question without publishing it.
+If both paid providers are exhausted (OpenAI quota or billing errors, OpenRouter HTTP 402 or key limits, or persistent HTTP 429 after retries), the debate switches to the single free OpenRouter model `z-ai/glm-5.3:free`. The bot checks the live OpenRouter model catalog and uses only models configured in the per-bot `free_fallback_models` list that are still free. It first tries the model with the `tavily_search` tool. If that fails, the last resort prefetches one Tavily search into the prompt and uses the same free model without tools. An empty list disables this fallback. Exhausted providers are skipped for the rest of that run and tried again on the next run. `FORCE_FREE_FALLBACK=1` forces the free path. Each forecast logs the model and provider used for every turn. If no model completes a debate after switching to free models, the bot skips that question without publishing it.
+
+### Search Budget and Comments
+
+Each debate turn (initial forecast, each critic review, and each forecaster update) makes at most one Tavily search, including retries and provider fallbacks. Each search returns `tavily_max_results` results (4 by default, configurable from 1 to 5). Identical queries are cached within a question. A question therefore uses at most 2 Tavily searches per bot if the first critic agrees, and at most 11 if all 5 rounds run. The prediction-market snapshot is unchanged.
+
+| Bot ID | Metaculus comment | Mantic comment |
+|---|---|---|
+| `bot_1` | `OracleDeckv1` | `Tudeap` |
+| `bot_2` | `Tude` | `Tude` |
 
 ### Metaculus Tournaments and Accounts
 
 `--mode tournament` forecasts the Spring 2027 FutureEval Bot Tournament (project 33232, slug `spring-futureeval-2027`, starting 2027-01-25; forecasting ends 2027-05-01). `--mode minibench` forecasts the current MiniBench under the stable slug `minibench` (project 33234 as of 2026-12-29).
 
-Each run reads its account from the active token through `/api/users/me/`. The platform's `my_forecasts` data, also tied to that token, determines which questions the bot already forecast. As of 2026-12-29, Metaculus `bot_1` is `OracleDeckv1` (190782), Metaculus `bot_2` is `Tude` (279832), and Mantic uses `Tudeap` (101).
+Each run reads its account from the active token through `/api/users/me/`. The platform's `my_forecasts` data, also tied to that token, determines which questions the bot already forecast. As of 2026-12-29, Metaculus `bot_1` is `OracleDeckv1` (190782), Metaculus `bot_2` is `Tude` (279832), Mantic `bot_1` is `Tudeap` (101), and Mantic `bot_2` is `Tude` (86).
 
 ### Running Locally (Dry-Run Safe by Default)
 
@@ -57,11 +66,11 @@ uv run pytest tests/test_debate.py tests/test_workflow_reliability.py -v
 
 ### GitHub Actions Workflows
 
-- The Mantic workflow (`run_bot_on_mantic.yaml`) runs a single bot with the `bot_1` debate config and `MANTIC_TOKEN`.
+- The Mantic workflow (`run_bot_on_mantic.yaml`) runs `bot_1` with `MANTIC_TOKEN` and `bot_2` with `MANTIC_TOKEN_2`. Each bot skips questions that its own account has already forecast.
 - The Metaculus tournament (`run_bot_on_tournament.yaml`) and MiniBench (`run_bot_on_minibench.yaml`) workflows run both `bot_1` and `bot_2`.
 - These three workflows run automatically every 30 minutes and publish forecasts: Mantic at :05/:35, tournament 33232 at :12/:42, and MiniBench at :19/:49 (UTC). Each workflow and bot has its own concurrency group.
 - Manual `workflow_dispatch` runs default to `dry_run: true`. The Metaculus Cup workflow is disabled.
-- All six repository secrets are passed to these workflows.
+- All seven repository secrets are passed to these workflows.
 
 ---
 
@@ -170,7 +179,7 @@ refuses to start without a dollar budget. `docs/operations.md` "Backtesting" exp
 `metaculus_cup` forecasts the Metaculus Cup, `minibench` forecasts Metaculus's MiniBench
 question set, `mantic` forecasts the Crucible competition, and `test_questions` runs a fixed
 handful of example questions. `--only-posts` narrows a run to the listed post ids. The Mantic
-mode needs `MANTIC_TOKEN`, and `make run_mantic` and `make run_mantic_one POST=<id>` wrap it.
+mode needs `MANTIC_TOKEN` for `bot_1` or `MANTIC_TOKEN_2` for `bot_2`, and `make run_mantic` and `make run_mantic_one POST=<id>` wrap it.
 The bot can also spend OpenRouter credits that Metaculus donates to tournament entrants, through
 a second account, and a Mantic run refuses to start unless `DONATED_OPENROUTER_KEY_ENABLED=false`,
 so donated credits are never spent outside Metaculus.
