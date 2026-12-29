@@ -19,6 +19,7 @@ from forecasting_tools import (
     PredictedOptionList,
 )
 
+from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.bot_profiles import activate_bot_metaculus_token, get_bot_profile
 from metaculus_bot.cli import _parse_cli_args
 from metaculus_bot.debate import (
@@ -347,6 +348,7 @@ async def test_forecaster_debate_mode_bypasses_legacy_research() -> None:
         debate_config=DebateConfig(max_rounds=2, prediction_markets_enabled=False),
     )
     assert bot.min_forecasters_to_publish == 1
+    bot.aggregation_strategy = AggregationStrategy.CONDITIONAL_STACKING
 
     fake_client = _ScriptedClient(
         [
@@ -366,6 +368,8 @@ async def test_forecaster_debate_mode_bypasses_legacy_research() -> None:
         assert report.prediction == pytest.approx(0.61)
         assert "# Forecast: 61.0%" in report.explanation
         assert "**Convergence:**" in report.explanation
+        assert report.explanation.startswith("# Forecast:")
+        assert "STACKER" not in report.explanation
 
 
 def test_cli_mantic_enables_debate_and_supports_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:

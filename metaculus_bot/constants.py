@@ -21,8 +21,10 @@ from metaculus_bot.time_utils import _as_utc
 # TOURNAMENT IDs - UPDATE THESE EACH QUARTER/SEASON
 # =============================================================================
 # The end date is the project's forecasting_end_date. Receipt: docs/constants.md "TOURNAMENT_ID".
-TOURNAMENT_ID: str = "fall-futureeval-2026"  # Fall 2026 FutureEval Bot Tournament (project ID: 33121)
-TOURNAMENT_END_DATE: str = "2027-01-06"  # forecasting_end_date on project 33121 (API-verified 2026-09-06)
+TOURNAMENT_ID: str = "spring-futureeval-2027"  # Spring 2027 FutureEval Bot Tournament (project ID: 33232)
+TOURNAMENT_END_DATE: str = "2027-05-01"  # forecasting_end_date on project 33232 (API-verified 2026-12-29)
+# MiniBench is a rotating series under a stable slug. Receipt: docs/constants.md "MINIBENCH_ID".
+MINIBENCH_ID: str = "minibench"  # MiniBench (project ID: 33234 as of 2026-12-29)
 TOURNAMENT_HARD_STOP_WEEKS: int = 2  # ~2 weeks of wiggle room past close before erroring
 
 # The undated `metaculus-cup` slug now answers HTTP 400. Receipt: docs/constants.md "METACULUS_CUP_ID".
@@ -36,8 +38,10 @@ MANTIC_TOURNAMENT_ID: str = "series-2"
 MANTIC_TOURNAMENT_END_DATE: str = "2027-01-20"  # forecasting_end_date on project 5 (API-verified 2026-11-19)
 # Mantic advertises `next` past the last page. Receipt: docs/constants.md "MANTIC_FETCH_QUESTION_CEILING".
 MANTIC_FETCH_QUESTION_CEILING: int = 500
-# The bot's own account (``nostreambot-bot``, ``/api/users/81/``): an unauthenticated read has no ``my_forecasts``.
-MANTIC_BOT_USER_ID: int = 81
+# Default accounts: Tudeap on Mantic, OracleDeckv1 for Metaculus bot_1. Authenticated runs derive
+# the actual account from their token (metaculus_bot/account_identity.py).
+MANTIC_BOT_USER_ID: int = 101
+METACULUS_BOT_USER_ID: int = 190782
 # Scored against a fixed 0.05 reference. Receipt: docs/constants.md "MANTIC_OUT_OF_RANGE_TAIL_FLOOR".
 MANTIC_OUT_OF_RANGE_TAIL_FLOOR: float = 0.05
 # Least mass beyond each open bound on a published Metaculus aggregate. Receipt: docs/constants.md
@@ -625,7 +629,7 @@ YAHOO_SQLITE_CACHE_MAX_ATTEMPTS: int = 3
 YAHOO_SQLITE_CACHE_RETRY_DELAY_S: float = 0.1
 
 # FRED and ALFRED stall requests that carry a spoofed browser identity. Receipt: docs/constants.md "PROJECT_USER_AGENT".
-PROJECT_USER_AGENT: str = "nostreambot-metaculus-bot/1.0 (https://github.com/No-Stream/nostreambot-metaculus-bot)"
+PROJECT_USER_AGENT: str = "mantic-debate-bot/1.0 (https://github.com/duke-sket/mantic-debate-bot)"
 # Wikimedia asks automated clients to identify themselves and their HTTP library. Receipt: docs/constants.md "WIKIMEDIA_USER_AGENT".
 WIKIMEDIA_USER_AGENT: str = f"{PROJECT_USER_AGENT} aiohttp"
 

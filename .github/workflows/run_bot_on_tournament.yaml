@@ -1,7 +1,8 @@
+# Tournament: 33232, spring-futureeval-2027 (TOURNAMENT_ID in metaculus_bot/constants.py).
 # Forecast on Metaculus tournament — dual-bot (bot_1 / bot_2) forecaster-vs-fresh-critic debate workflow.
 # Per-bot models and agreement thresholds live in bots_config.toml.
 # Research sources: Tavily news search + existing prediction-market snapshot ONLY.
-# Hourly/scheduled crons are intentionally disabled until live posting is approved.
+# Scheduled every 30 minutes (UTC); scheduled runs publish. Manual runs default to dry-run.
 name: Forecast on Metaculus tournament
 
 on:
@@ -15,18 +16,20 @@ on:
         description: "Optional comma-separated post IDs to forecast"
         type: string
         default: ""
-  # Schedule intentionally disabled until live posting is explicitly approved.
-  # Uncomment schedule (e.g. cron "12 */2 * * *") when ready for live runs.
-
-concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false
+  schedule:
+    - cron: "12 * * * *"
+    - cron: "42 * * * *"
 
 jobs:
   forecast_job:
+    outputs:
+      title: ${{ steps.run_summary.outputs.title }}
     name: Forecast (${{ matrix.bot_id }})
     runs-on: ubuntu-latest
     timeout-minutes: 80
+    concurrency:
+      group: ${{ github.workflow }}-${{ matrix.bot_id }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -105,8 +108,26 @@ jobs:
             run_logs/
           if-no-files-found: ignore
 
+      - name: Explain run outcome
+        id: run_summary
+        if: always()
+        timeout-minutes: 5
+        run: |
+          if [ -f scripts/forecast_run_summary.py ]; then
+            python3 scripts/forecast_run_summary.py --status "run_logs/status_${{ matrix.bot_id }}.json"
+          else
+            echo 'Forecast status unknown: checkout/setup failed; no source, model, or publication evidence.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'title=Forecast status unknown; checkout/setup failed' >> "$GITHUB_OUTPUT"
+            echo '::error title=Forecast status unavailable::Checkout/setup failed before the summary renderer was available.'
+            exit 1
+          fi
+        env:
+          FORECAST_JOB_STATUS: ${{ job.status }}
+          BOT_STEP_OUTCOME: ${{ steps.run_bot.outcome }}
+          PLAYWRIGHT_STEP_OUTCOME: ${{ steps.playwright_install.outcome }}
+
   report_status:
-    name: Report forecasting result
+    name: ${{ needs.forecast_job.outputs.title || 'Forecast status unknown; check setup or cancellation' }}
     needs: forecast_job
     if: always()
     runs-on: ubuntu-latest
@@ -116,8 +137,11 @@ jobs:
         timeout-minutes: 1
         env:
           FORECAST_RESULT: ${{ needs.forecast_job.result }}
+          STATUS_TITLE: ${{ needs.forecast_job.outputs.title || 'Forecast status unknown; check setup or cancellation' }}
         run: |
+          printf '%s\n' "$STATUS_TITLE" >> "$GITHUB_STEP_SUMMARY"
           printf 'Forecasting job: %s\n' "$FORECAST_RESULT" >> "$GITHUB_STEP_SUMMARY"
           if [ "$FORECAST_RESULT" != "success" ]; then
+            echo "::error title=Forecasting run failed::See the forecasting job summary for source, model, and publication evidence."
             exit 1
           fi

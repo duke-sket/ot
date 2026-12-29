@@ -1395,6 +1395,9 @@ def _extract_key_drivers_one_line(reasoning: str, max_chars: int = 260) -> str:
     if not lines:
         return "Grounded in Tavily news search, prediction-market signals, and base-rate calibration."
     sentence = re.split(r"(?<=[.!?])\s+", lines[0])[0].strip()
+    if sentence.endswith(":") and len(lines) > 1:
+        next_sentence = re.split(r"(?<=[.!?])\s+", lines[1])[0].strip()
+        sentence = f"{sentence} {next_sentence}"
     if len(sentence) > max_chars:
         sentence = sentence[: max_chars - 3].rstrip() + "..."
     return sentence

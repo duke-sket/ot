@@ -1,6 +1,6 @@
 # Per-bot configuration for dual-bot forecasting runs.
-# Both bots run from the same workflow (matrix: bot_1, bot_2) with separate
-# Metaculus tokens and distinct model/threshold settings.
+# Metaculus workflows run both bots (matrix: bot_1, bot_2) with separate
+# Metaculus tokens and distinct model/threshold settings. Mantic runs only bot_1.
 #
 # Edit models, rounds, or agreement thresholds here without touching Python code.
 
@@ -8,6 +8,8 @@
 name = "bot_1"
 description = "GPT-5.6 Sol forecaster vs fresh GPT-5.5 critics (4pp binary agreement)"
 metaculus_token_env = "METACULUS_TOKEN"
+# Accounts on 2026-12-29: Metaculus OracleDeckv1 (190782), Mantic Tudeap (101).
+# Each run reads the actual account from the token, so changing a token needs no id edit.
 mantic_token_env = "MANTIC_TOKEN"
 forecaster_model = "gpt-5.6-sol"
 critic_models = ["gpt-5.5"]
@@ -22,6 +24,7 @@ prediction_markets_enabled = true
 name = "bot_2"
 description = "GPT-5.5 forecaster vs fresh GPT-5.6 Sol critics (tighter 2.5pp binary agreement)"
 metaculus_token_env = "METACULUS_TOKEN_2"
+# Accounts on 2026-12-29: Metaculus Tude (279832), Mantic Tudeap (101, shared Mantic token).
 mantic_token_env = "MANTIC_TOKEN"
 forecaster_model = "gpt-5.5"
 critic_models = ["gpt-5.6-sol"]

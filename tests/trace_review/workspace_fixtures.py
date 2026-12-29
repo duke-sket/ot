@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 from metaculus_bot import api_preflight
+from metaculus_bot.account_identity import AccountIdentity
 from metaculus_bot.constants import (
     MANTIC_API_BASE_URL,
     MANTIC_TOKEN_ENV,
@@ -30,6 +31,7 @@ from metaculus_bot.constants import (
 )
 from metaculus_bot.performance_analysis import collector
 from metaculus_bot.performance_analysis.round_dataset import tag_fresh_records
+from metaculus_bot.trace_review import sources
 from metaculus_bot.trace_review.build import BuildConfig, BuildResult
 
 DATA_DIR = Path(__file__).parent.parent / "data"
@@ -518,6 +520,13 @@ def install_doubles(monkeypatch: pytest.MonkeyPatch, doubles: FetcherDoubles) ->
     monkeypatch.setattr(collector, "fetch_resolved_questions", doubles.fetch_resolved_questions)
     monkeypatch.setattr(collector, "fetch_bot_comments", doubles.fetch_bot_comments)
     monkeypatch.setattr(collector, "api_get", no_network)
+
+    def fake_account(base_url: str, token: str | None) -> AccountIdentity:
+        platform = collector.MANTIC_PLATFORM if base_url == MANTIC_API_BASE_URL else collector.METACULUS_PLATFORM
+        return AccountIdentity(platform.bot_user_id, "fixture-bot")
+
+    monkeypatch.setattr(collector, "resolve_account", fake_account)
+    monkeypatch.setattr(sources, "resolve_account", fake_account)
     monkeypatch.setattr(api_preflight, "verify_api_identity", lambda base_url, **_options: preflights.append(base_url))
     monkeypatch.setenv(METACULUS_TOKEN_ENV, "fixture-metaculus-token")
     monkeypatch.setenv(MANTIC_TOKEN_ENV, "fixture-mantic-token")

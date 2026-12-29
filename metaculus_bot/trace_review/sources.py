@@ -18,6 +18,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from metaculus_bot import api_preflight
+from metaculus_bot.account_identity import offline_token_env, resolve_account
 from metaculus_bot.constants import (
     MANTIC_TOURNAMENT_ID,
     METACULUS_CUP_ID,
@@ -174,10 +175,11 @@ class PullTarget:
 
 
 def require_token(platform: CollectorPlatform) -> str:
-    token = os.environ.get(platform.token_env)
+    token_env = offline_token_env(platform.token_env)
+    token = os.environ.get(token_env)
     if not token:
         raise MissingPlatformTokenError(
-            f"{platform.token_env} is not set, so a {platform.name} pull would see none of the bot's forecasts. "
+            f"{token_env} is not set, so a {platform.name} pull would see none of the bot's forecasts. "
             f'Add it to .env, or build without {platform.name}: make trace_index ARGS="--platforms '
             f'{PLATFORM_METACULUS if platform.name == PLATFORM_MANTIC else PLATFORM_MANTIC}"'
         )
@@ -206,7 +208,7 @@ def ensure_pulls(target: PullTarget, *, research_latest_dir: Path, refresh: bool
     if stale:
         api_preflight.verify_api_identity(target.platform.api_base_url, pacer=collector.REQUEST_PACER)
         base_url = target.platform.api_base_url
-        comments = collector.fetch_bot_comments(target.platform.bot_user_id, token, base_url=base_url)
+        comments = collector.fetch_bot_comments(resolve_account(base_url, token).user_id, token, base_url=base_url)
         target.platform_dir.mkdir(parents=True, exist_ok=True)
         for slug in stale:
             posts = collector.fetch_resolved_questions(slug, token, base_url=base_url)

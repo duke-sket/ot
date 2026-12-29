@@ -74,7 +74,12 @@ from metaculus_bot.forecaster_runners import (
     run_mc_forecast,
     run_numeric_forecast,
 )
-from metaculus_bot.llm_configs import MANTIC_FALLBACK_FORECASTER, OPUS_FORECASTER, forecaster_role
+from metaculus_bot.llm_configs import (
+    DEBATE_PLACEHOLDER_MODEL,
+    MANTIC_FALLBACK_FORECASTER,
+    OPUS_FORECASTER,
+    forecaster_role,
+)
 from metaculus_bot.llm_retry import ContinuationStepExhaustedError
 from metaculus_bot.llm_setup import LlmRole, prepare_llm_config
 from metaculus_bot.member_forecast import (
@@ -392,7 +397,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
     ) -> None:
         effective_llms: Mapping[str, LlmRole] | None = llms
         if debate_mode and effective_llms is None:
-            _placeholder = GeneralLlm(model="openai/gpt-5.6-sol")
+            _placeholder = GeneralLlm(model=DEBATE_PLACEHOLDER_MODEL)
             effective_llms = {
                 "default": _placeholder,
                 "parser": _placeholder,
@@ -1142,6 +1147,10 @@ class TemplateForecaster(CompactLoggingForecastBot):
             time_spent_in_minutes,
         )
         qid = question.id_of_question
+        if self.debate_mode and research_prediction_collections:
+            if qid is not None:
+                self._contributing_forecasters.pop(qid, None)
+            return base_text
         stacker_outcome = self._pipeline.outcomes.pop(qid, None) if qid is not None else None
         stacker_skip_reason = self._pipeline.skip_reasons.pop(qid, None) if qid is not None else None
         # Fan-out count, not the collections' (a stacked publish holds one); docs/architecture.md "Ensemble-size disclosure".

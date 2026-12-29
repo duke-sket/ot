@@ -90,8 +90,11 @@ def activate_bot_metaculus_token(profile: BotProfile) -> None:
     if token_env == "METACULUS_TOKEN":  # noqa: S105
         return
     token_val = os.environ.get(token_env, "").strip()
-    if token_val:
-        os.environ["METACULUS_TOKEN"] = token_val
+    if not token_val:
+        raise RuntimeError(
+            f"{token_env} is not set for {profile.bot_id}; refusing to run it under another bot's Metaculus account."
+        )
+    os.environ["METACULUS_TOKEN"] = token_val
 
 
 __all__ = [

@@ -1,7 +1,7 @@
-# Forecast on Mantic tournament — dual-bot (bot_1 / bot_2) forecaster-vs-fresh-critic debate workflow.
+# Forecast on Mantic tournament — single bot (bot_1 config) forecaster-vs-fresh-critic debate workflow.
 # Per-bot models and agreement thresholds live in bots_config.toml.
 # Research sources: Tavily news search + existing prediction-market snapshot ONLY.
-# Hourly/scheduled crons are intentionally disabled until live posting is approved.
+# Scheduled every 30 minutes (UTC); scheduled runs publish. Manual runs default to dry-run.
 name: Forecast on Mantic tournament
 
 on:
@@ -15,22 +15,20 @@ on:
         description: "Optional comma-separated post IDs to forecast"
         type: string
         default: ""
-  # Schedule intentionally disabled until live posting is explicitly approved.
-  # Uncomment schedule (e.g. cron "5 * * * *", "15 * * * *", "25 * * * *") when ready for live runs.
-
-concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false
+  schedule:
+    - cron: "5 * * * *"
+    - cron: "35 * * * *"
 
 jobs:
   forecast_job:
-    name: Forecast (${{ matrix.bot_id }})
+    outputs:
+      title: ${{ steps.run_summary.outputs.title }}
+    name: Forecast (bot_1)
     runs-on: ubuntu-latest
     timeout-minutes: 80
-    strategy:
-      fail-fast: false
-      matrix:
-        bot_id: [bot_1, bot_2]
+    concurrency:
+      group: ${{ github.workflow }}-bot_1
+      cancel-in-progress: false
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
@@ -57,18 +55,18 @@ jobs:
         timeout-minutes: 70
         run: |
           mkdir -p run_logs
-          EXTRA_ARGS=(--bot-id "${{ matrix.bot_id }}")
+          EXTRA_ARGS=(--bot-id "bot_1")
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" != "false" ]; then
             EXTRA_ARGS+=(--dry-run)
           fi
           if [ -n "${{ inputs.only_posts }}" ]; then
             EXTRA_ARGS+=(--only-posts "${{ inputs.only_posts }}")
           fi
-          uv run --frozen --no-dev python main.py --mode mantic "${EXTRA_ARGS[@]}" 2>&1 | tee "run_logs/run_${GITHUB_RUN_ID}_${{ matrix.bot_id }}_$(date -u +%Y%m%dT%H%M%SZ).log"
+          uv run --frozen --no-dev python main.py --mode mantic "${EXTRA_ARGS[@]}" 2>&1 | tee "run_logs/run_${GITHUB_RUN_ID}_bot_1_$(date -u +%Y%m%dT%H%M%SZ).log"
         env:
           PYTHONUNBUFFERED: '1'
-          BOT_ID: ${{ matrix.bot_id }}
-          FORECAST_RUN_STATUS_PATH: run_logs/status_${{ matrix.bot_id }}.json
+          BOT_ID: bot_1
+          FORECAST_RUN_STATUS_PATH: run_logs/status_bot_1.json
           # All 6 required secrets wired into every Metaculus and Mantic bot workflow.
           MANTIC_TOKEN: ${{ secrets.MANTIC_TOKEN }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
@@ -99,14 +97,32 @@ jobs:
         timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
-          name: research-${{ github.run_id }}-${{ matrix.bot_id }}
+          name: research-${{ github.run_id }}-bot_1
           path: |
             research_outputs/
             run_logs/
           if-no-files-found: ignore
 
+      - name: Explain run outcome
+        id: run_summary
+        if: always()
+        timeout-minutes: 5
+        run: |
+          if [ -f scripts/forecast_run_summary.py ]; then
+            python3 scripts/forecast_run_summary.py --status "run_logs/status_bot_1.json"
+          else
+            echo 'Forecast status unknown: checkout/setup failed; no source, model, or publication evidence.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'title=Forecast status unknown; checkout/setup failed' >> "$GITHUB_OUTPUT"
+            echo '::error title=Forecast status unavailable::Checkout/setup failed before the summary renderer was available.'
+            exit 1
+          fi
+        env:
+          FORECAST_JOB_STATUS: ${{ job.status }}
+          BOT_STEP_OUTCOME: ${{ steps.run_bot.outcome }}
+          PLAYWRIGHT_STEP_OUTCOME: ${{ steps.playwright_install.outcome }}
+
   report_status:
-    name: Report forecasting result
+    name: ${{ needs.forecast_job.outputs.title || 'Forecast status unknown; check setup or cancellation' }}
     needs: forecast_job
     if: always()
     runs-on: ubuntu-latest
@@ -116,8 +132,11 @@ jobs:
         timeout-minutes: 1
         env:
           FORECAST_RESULT: ${{ needs.forecast_job.result }}
+          STATUS_TITLE: ${{ needs.forecast_job.outputs.title || 'Forecast status unknown; check setup or cancellation' }}
         run: |
+          printf '%s\n' "$STATUS_TITLE" >> "$GITHUB_STEP_SUMMARY"
           printf 'Forecasting job: %s\n' "$FORECAST_RESULT" >> "$GITHUB_STEP_SUMMARY"
           if [ "$FORECAST_RESULT" != "success" ]; then
+            echo "::error title=Forecasting run failed::See the forecasting job summary for source, model, and publication evidence."
             exit 1
           fi

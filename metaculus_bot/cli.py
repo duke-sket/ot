@@ -9,9 +9,10 @@ from typing import Any, Literal, NamedTuple, get_args
 from forecasting_tools import ForecastReport
 from forecasting_tools.helpers.metaculus_client import MetaculusClient
 
+from metaculus_bot.account_identity import resolve_account
 from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.api_preflight import verify_api_identity, verify_metaculus_api_identity
-from metaculus_bot.bot_profiles import DEFAULT_BOT_ID, activate_bot_metaculus_token, get_bot_profile
+from metaculus_bot.bot_profiles import DEFAULT_BOT_ID, BotProfile, activate_bot_metaculus_token, get_bot_profile
 from metaculus_bot.constants import (
     CREDIT_ALERT_RESUME_DATE,
     DONATED_OPENROUTER_KEY_ENABLED_ENV,
@@ -19,6 +20,7 @@ from metaculus_bot.constants import (
     MANTIC_TOURNAMENT_END_DATE,
     MANTIC_TOURNAMENT_ID,
     METACULUS_CUP_ID,
+    MINIBENCH_ID,
     PERSIST_RESEARCH_ENABLED_ENV,
     PLATFORM_MANTIC,
     PLATFORM_METACULUS,
@@ -328,7 +330,7 @@ def _question_source(
     if run_mode == "minibench":
         # to not risk explosive spend, we won't update preds.
         template_bot.skip_previously_forecasted_questions = True
-        return _tournament_source(template_bot, MetaculusClient.CURRENT_MINIBENCH_ID, only_posts)
+        return _tournament_source(template_bot, MINIBENCH_ID, only_posts)
     if run_mode in ("quarterly_cup", "metaculus_cup"):
         # Regularly open questions; to not risk explosive spend, we won't update preds.
         template_bot.skip_previously_forecasted_questions = True
@@ -415,6 +417,28 @@ def _check_tournament_dates(run_mode: RunMode) -> bool:
     return False
 
 
+def _identified_platform_client(
+    mantic_client: MetaculusClient | None, run_mode: RunMode, bot_profile: BotProfile
+) -> MetaculusClient | None:
+    """Select the bot's client and log the account that owns its token."""
+    metaculus_client = mantic_client
+    if mantic_client is None and bot_profile.metaculus_token_env != "METACULUS_TOKEN":  # noqa: S105
+        # Explicit client for the second account; the module-level client was built before switching tokens.
+        metaculus_client = MetaculusClient(token=os.environ[bot_profile.metaculus_token_env])
+        globals()["METACULUS_CLIENT"] = metaculus_client
+    if run_mode != "test_questions":
+        # The platform derives my_forecasts from this same token; identify its owner before any spend.
+        identity_client = metaculus_client if metaculus_client is not None else MetaculusClient()
+        account = resolve_account(identity_client.base_url, identity_client.token)
+        logger.info(
+            "Active platform account: bot=%s username=%s user_id=%s",
+            bot_profile.bot_id,
+            account.username,
+            account.user_id,
+        )
+    return metaculus_client
+
+
 def _run_cli() -> None:  # noqa: PLR0914
     """Command-line entry-point for running the TemplateForecaster.
 
@@ -460,7 +484,7 @@ def _run_cli() -> None:  # noqa: PLR0914
     if mantic_client is not None:
         # Two authenticated GETs, still before any spend.
         preflight_mantic_tournaments(mantic_client, MANTIC_TOURNAMENT_ID)
-    metaculus_client: MetaculusClient = mantic_client if mantic_client is not None else MetaculusClient()
+    metaculus_client = _identified_platform_client(mantic_client, run_mode, bot_profile)
 
     if dry_run:
         logger.info("DRY-RUN mode active (--dry-run/--no-publish): predictions and comments will NOT be published.")

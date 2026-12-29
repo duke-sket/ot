@@ -41,8 +41,7 @@ The `--tournament` default (`DEFAULT_TOURNAMENT`, `performance_analysis/cli.py`)
 the live season, so pass the current slug explicitly. The **pull is read-only and
 free**: it hits only the Metaculus API (the tournament's resolved posts, paged off the
 list endpoint under `with_cp=true` so each page already carries the token's own
-`my_forecasts` and no per-post GET is issued, plus the bot's own comments, user id
-275109, auth via `METACULUS_TOKEN`), makes no LLM or research calls and publishes
+`my_forecasts` and no per-post GET is issued, plus the bot's own comments (account derived from the token), auth via `METACULUS_TOKEN`), makes no LLM or research calls and publishes
 nothing, so it is **not subject to the repo's cost gate** (unlike `make backtest ARGS="run ..."`
 and live runs).
 

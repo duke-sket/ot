@@ -16,6 +16,9 @@ from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 # checkout is fine. See `_block_native_egress` for why the guard needs this class specifically.
 from playwright._impl._browser_type import BrowserType as PlaywrightBrowserType
 
+from metaculus_bot import cli as cli_module
+from metaculus_bot.account_identity import AccountIdentity
+from metaculus_bot.constants import MANTIC_BOT_USER_ID, METACULUS_BOT_USER_ID
 from metaculus_bot.credit_telemetry import reset_donated_key_state_cache
 from metaculus_bot.fallback_openrouter import (
     clear_deprecation_alerts,
@@ -25,13 +28,15 @@ from metaculus_bot.fallback_openrouter import (
 )
 from metaculus_bot.llm_configs import PARSER_LLM, RESEARCHER_LLM, SUMMARIZER_LLM
 from metaculus_bot.mantic import reset_post_drop_count
+from metaculus_bot.performance_analysis import collector as collector_module
 from metaculus_bot.publish_gate import reset_publish_skipped_closed
 from metaculus_bot.publish_hardening import reset_publish_attempt_failures
 from metaculus_bot.research import gemini_search as gsp
 from metaculus_bot.research import page_digest
 from metaculus_bot.research.degradation_views import reset_run_degradation_counters
 from metaculus_bot.research.fetch_ladder import run_cache
-from scripts import gha_artifacts
+from metaculus_bot.trace_review import sources as trace_sources_module
+from scripts import backfill_research_from_comments, gha_artifacts, supply_probe
 
 _OPEN = datetime(2026, 1, 1)
 _RESOLVE = datetime(2026, 5, 1)
@@ -619,3 +624,24 @@ def mock_binary_question() -> MagicMock:
     # api_json["question"] for the Mantic multi_resolution and grid clauses.
     question.api_json = {"question": {}}
     return question
+
+
+@pytest.fixture(autouse=True)
+def _stub_account_identity(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Offline tests use the configured default accounts; identity tests exercise the real lookup."""
+    if request.module.__name__.endswith("test_account_identity"):
+        return
+
+    def fake(base_url: str, token: str | None) -> AccountIdentity:
+        if "mantic" in base_url:
+            return AccountIdentity(MANTIC_BOT_USER_ID, "Tudeap")
+        return AccountIdentity(METACULUS_BOT_USER_ID, "OracleDeckv1")
+
+    for module in (
+        cli_module,
+        collector_module,
+        trace_sources_module,
+        backfill_research_from_comments,
+        supply_probe,
+    ):
+        monkeypatch.setattr(module, "resolve_account", fake)

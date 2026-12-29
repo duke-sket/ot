@@ -1,4 +1,4 @@
-"""AskNews runs only in the main tournament workflow; Mantic and Metaculus Cup have it switched off."""
+"""Every forecasting debate workflow uses Tavily and prediction markets; AskNews is off."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import pytest
 import yaml
 
 _WORKFLOWS_DIR = Path(__file__).resolve().parent.parent / ".github" / "workflows"
-_ASKNEWS_CREDENTIAL_VARIABLES = ("ASKNEWS_CLIENT_ID", "ASKNEWS_SECRET")
 
 
 def _run_bot_environment(workflow_name: str) -> dict[str, Any]:
@@ -19,16 +18,18 @@ def _run_bot_environment(workflow_name: str) -> dict[str, Any]:
     return run_bot_steps[0]["env"]
 
 
-@pytest.mark.parametrize("workflow_name", ["run_bot_on_mantic.yaml", "run_bot_on_metaculus_cup.yaml"])
-def test_asknews_is_off_for_mantic_and_cup(workflow_name: str) -> None:
+@pytest.mark.parametrize(
+    "workflow_name",
+    [
+        "run_bot_on_mantic.yaml",
+        "run_bot_on_metaculus_cup.yaml",
+        "run_bot_on_tournament.yaml",
+        "run_bot_on_minibench.yaml",
+    ],
+)
+def test_asknews_is_off_for_every_debate_workflow(workflow_name: str) -> None:
     environment = _run_bot_environment(workflow_name)
 
-    assert environment["RESEARCH_PROVIDER"] == "none"
-    assert not [name for name in environment if name.startswith("ASKNEWS_")]
-
-
-def test_asknews_stays_on_for_the_tournament() -> None:
-    environment = _run_bot_environment("run_bot_on_tournament.yaml")
-
-    assert "RESEARCH_PROVIDER" not in environment
-    assert all(variable in environment for variable in _ASKNEWS_CREDENTIAL_VARIABLES)
+    assert environment["ASKNEWS_ENABLED"] == "false"
+    assert not [name for name in environment if name.startswith("ASKNEWS_") and name != "ASKNEWS_ENABLED"]
+    assert environment["DEBATE_TAVILY_ENABLED"] == "true"

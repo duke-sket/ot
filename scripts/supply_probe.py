@@ -32,13 +32,15 @@ import os
 import statistics
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import requests
 
+from metaculus_bot.account_identity import resolve_account
 from metaculus_bot.api_preflight import verify_api_identity
 from metaculus_bot.config import load_environment
 from metaculus_bot.constants import MANTIC_TOKEN_ENV, MANTIC_TOURNAMENT_ID, PLATFORM_METACULUS
@@ -56,6 +58,7 @@ from scripts.supply_probe_platforms import (
     POSTS_URL,
     PlatformProbe,
     bot_forecast_state,
+    mantic_forecast_state,
 )
 
 logger = logging.getLogger(__name__)
@@ -804,6 +807,14 @@ def main(argv: list[str] | None = None) -> None:
 
     # The host is vetted before any token goes out (DNS-parking incident; see metaculus_bot/api_preflight.py).
     verify_api_identity(platform.base_url)
+
+    if token and platform.bot_user_id is not None:
+        account_id = resolve_account(platform.base_url, token).user_id
+        platform = replace(
+            platform,
+            bot_user_id=account_id,
+            forecast_state=partial(mantic_forecast_state, bot_user_id=account_id),
+        )
 
     now = datetime.now(UTC)
     slugs = args.slugs or list(platform.default_slugs)

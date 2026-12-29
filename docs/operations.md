@@ -197,12 +197,7 @@ Metaculus Cup and the fall bot tournament. Landed in the repo:
   simultaneous runs rather than a queue.
 - Research records are labelled by run mode (`cli.persisted_tournament_id`), so
   cup runs archive under the cup slug instead of the bot tournament's.
-- `TOURNAMENT_ID` now holds `fall-futureeval-2026` (project 33121). The project
-  was read directly from `/api/projects/tournaments/33121/` on 2026-09-06:
-  `start_date` 2026-09-28, `forecasting_end_date` 2027-01-06, `close_date`
-  2027-03-05, `score_type` `spot_peer_tournament`, and
-  `bot_leaderboard_status` `bots_only`. `TOURNAMENT_END_DATE` uses the
-  forecasting end date, as it must; its two-week hard stop is 2027-01-20.
+- `TOURNAMENT_ID` now holds `spring-futureeval-2027` (project 33232). The project was read directly from `/api/projects/tournaments/33232/` on 2026-12-29: `start_date` 2027-01-25, `forecasting_end_date` 2027-05-01T05:59Z, bots only. `TOURNAMENT_END_DATE` uses the forecasting end date, 2027-05-01; its two-week hard stop is 2027-05-15.
 
 One adjacent thing the grant settles: credit alerting is back ON.
 `make check_credits` on 2026-09-03 reads the donated key at **$1,449.19 remaining
@@ -1069,7 +1064,7 @@ Mantic runs a bot-only forecasting competition called Crucible at
 The API is the same shape as Metaculus (Swagger UI at
 <https://competitions.mantic.com/api/>, spec at `/static/openapi.e7df88a15335.yml`),
 authentication is the same `Authorization: Token <40-char token>` header, and the
-bot's user there is `nostreambot-bot`. Mantic pays $3 per forecast; the bot's
+bot's account there is read from its token at runtime (`Tudeap`, 101). Mantic pays $3 per forecast; the bot's
 per-question cost is estimated at $1.50 pending probes, all of it on the operator's
 personal keys.
 `--mode mantic` runs the whole per-question pipeline unchanged and swaps only the
@@ -2638,7 +2633,7 @@ addition.
 
 `metaculus_bot/performance_analysis/` evaluates the live bot's calibration
 against actual resolutions. The pull hits only the Metaculus API (resolved
-questions plus the bot's own comments, user id 275109, auth via
+questions plus the bot's own comments (account derived from the token), auth via
 `METACULUS_TOKEN`). It makes no LLM or research calls and does not publish, so
 it is not subject to the cost gate.
 

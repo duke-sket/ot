@@ -35,14 +35,21 @@ serves a project (a bare `/api/projects/<id>/` answers 404), and `TOURNAMENT_END
 object's `forecasting_end_date`, not its `close_date`. The two differ by two months for this
 season, and `close_date` is the later date on which the project itself closes.
 
-Fall 2026 was published as project 33121 on 2026-09-04. The object was read directly from
-`/api/projects/tournaments/33121/` on 2026-09-06: `start_date` 2026-09-28, `forecasting_end_date`
-2027-01-06, `close_date` 2027-03-05, `score_type` spot_peer_tournament, `bot_leaderboard_status`
-bots_only. So `TOURNAMENT_ID` is `fall-futureeval-2026` (project id 33121) and
-`TOURNAMENT_END_DATE` is 2027-01-06, API-verified 2026-09-06.
+Spring 2027 is project 33232, "Spring 2027 FutureEval Bot Tournament". The object was read directly
+from `/api/projects/tournaments/33232/` on 2026-12-29: `start_date` 2027-01-25,
+`forecasting_end_date` 2027-05-01T05:59Z, bots_only. Both `METACULUS_TOKEN` and
+`METACULUS_TOKEN_2` have forecaster permission there. So `TOURNAMENT_ID` is
+`spring-futureeval-2027` (project id 33232) and `TOURNAMENT_END_DATE` is 2027-05-01.
 
 `TOURNAMENT_HARD_STOP_WEEKS` is two weeks of wiggle room past the end date before
 `check_tournament_dates` stops warning and raises.
+
+### MINIBENCH_ID
+
+`--mode minibench` forecasts the project under the slug `minibench`. On 2026-12-29
+`/api/projects/tournaments/minibench/` returned project 33234 ("MiniBench", started 2026-12-28),
+and both Metaculus tokens had forecaster permission. The slug stays the same across rounds, so it
+is kept instead of pinning the numeric id.
 
 ### METACULUS_CUP_ID
 
@@ -98,10 +105,14 @@ expectation, and the fetch passes `error_if_question_target_missed=False`. Five 
 pages; the most Mantic has ever held open at once is three questions, and the Series 2 rules allow
 batch releases.
 
-### MANTIC_BOT_USER_ID
+### MANTIC_BOT_USER_ID, METACULUS_BOT_USER_ID
 
-The bot's own account, `nostreambot-bot`, public at `/api/users/81/`. An unauthenticated read of
-that user has no `my_forecasts`, which is why the id is pinned here rather than discovered.
+Read from `/api/users/me/` on 2026-12-29: Mantic `Tudeap` is 101; Metaculus
+`OracleDeckv1` (bot_1) is 190782 and `Tude` (bot_2) is 279832. These constants are defaults;
+the public Mantic supply probe uses `MANTIC_BOT_USER_ID` when no token is set. Authenticated
+forecasting runs, collectors and probes derive the account from their own token with
+`metaculus_bot.account_identity.resolve_account`. Live already-forecasted checks use the
+token's own `my_forecasts`. Offline tools select bot_2 with `BOT_ID=bot_2`.
 
 ### METACULUS_OUT_OF_RANGE_TAIL_FLOOR
 

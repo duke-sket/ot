@@ -19,11 +19,13 @@ from typing import Any, TypeGuard
 
 import requests
 
+from metaculus_bot.account_identity import offline_token_env, resolve_account
 from metaculus_bot.config import load_environment
 from metaculus_bot.constants import (
     MANTIC_API_BASE_URL,
     MANTIC_BOT_USER_ID,
     MANTIC_TOKEN_ENV,
+    METACULUS_BOT_USER_ID,
     METACULUS_TOKEN_ENV,
     PLATFORM_MANTIC,
     PLATFORM_METACULUS,
@@ -50,7 +52,7 @@ logger: logging.Logger = logging.getLogger(__name__)
 load_environment()
 
 BASE_URL = "https://www.metaculus.com/api"
-DEFAULT_BOT_USER_ID = 275109
+DEFAULT_BOT_USER_ID = METACULUS_BOT_USER_ID
 DEFAULT_TOURNAMENT = "spring-aib-2026"
 
 
@@ -743,9 +745,9 @@ def build_performance_dataset(
     "Two treatment tags read as TERNARY".
     """
     if token is None:
-        token = os.environ[platform.token_env]
+        token = os.environ[offline_token_env(platform.token_env)]
     if author_id is None:
-        author_id = platform.bot_user_id
+        author_id = resolve_account(platform.api_base_url, token).user_id
 
     logger.info(f"Fetching resolved questions from {platform.name} tournament '{tournament}'...")
     posts = fetch_resolved_questions(tournament, token, base_url=platform.api_base_url)

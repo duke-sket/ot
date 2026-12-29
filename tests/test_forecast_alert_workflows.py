@@ -19,7 +19,24 @@ def test_forecast_failure_remains_visible_and_summary_always_runs(path: Path) ->
     assert bot["shell"] == "bash"
     assert not bot.get("continue-on-error", False)
     assert not forecast.get("continue-on-error", False)
-    assert bot["env"]["FORECAST_RUN_STATUS_PATH"] == "run_logs/status.json"
+    expected_status = (
+        "run_logs/status_${{ matrix.bot_id }}.json"
+        if "matrix" in forecast.get("strategy", {})
+        else "run_logs/status_bot_1.json"
+        if path.name == "run_bot_on_mantic.yaml"
+        else "run_logs/status.json"
+    )
+    assert bot["env"]["FORECAST_RUN_STATUS_PATH"] == expected_status
+    if path.name == "run_bot_on_metaculus_cup.yaml":
+        # The disabled Cup workflow retains its simplified summary.
+        report = jobs["report_status"]
+        assert report["needs"] == "forecast_job"
+        assert report["if"] == "always()"
+        step = report["steps"][0]
+        assert "needs.forecast_job.result" in step["env"]["FORECAST_RESULT"]
+        assert "exit 1" in step["run"]
+        assert "GITHUB_STEP_SUMMARY" in step["run"]
+        return
     summary = next(step for step in forecast["steps"] if step.get("id") == "run_summary")
     assert summary["if"] == "always()"
     assert "python3 scripts/forecast_run_summary.py" in summary["run"]

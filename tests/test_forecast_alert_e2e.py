@@ -53,7 +53,9 @@ def _install_cli_harness(
     monkeypatch.setenv("FORECAST_RUN_STATUS_PATH", str(status_path))
     monkeypatch.setenv(DONATED_OPENROUTER_KEY_ENABLED_ENV, "false")
     monkeypatch.setenv(MANTIC_TOKEN_ENV, _PRIVATE_TOKEN)
-    monkeypatch.setattr(sys, "argv", ["main.py", "--mode", "mantic", "--only-posts", str(mantic.BINARY_POST_ID)])
+    monkeypatch.setattr(
+        sys, "argv", ["main.py", "--mode", "mantic", "--only-posts", str(mantic.BINARY_POST_ID), "--legacy-ensemble"]
+    )
 
     offline._install_env(monkeypatch)
     monkeypatch.setenv(DONATED_OPENROUTER_KEY_ENABLED_ENV, "false")

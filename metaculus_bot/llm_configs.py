@@ -251,6 +251,7 @@ SUMMARIZER_LLM: GeneralLlm = build_llm_with_openrouter_fallback(
 # route — see the ranker cost comment below. The swap still won, by less.)
 # 2026-09-22: gpt-5.6-luna -> gpt-6-luna (GPT-6 release), now $0.10/$0.50 per 1M.
 # Effort unchanged at low.
+DEBATE_PLACEHOLDER_MODEL: str = "openai/gpt-5.6-sol"
 PARSER_LLM: GeneralLlm = build_llm_with_openrouter_fallback(
     "openrouter/openai/gpt-6-luna",
     role="parser",

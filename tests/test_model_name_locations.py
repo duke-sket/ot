@@ -23,6 +23,8 @@ _PACKAGE_ROOT = _REPO_ROOT / "metaculus_bot"
 # developer's checkout passes locally by construction and can only fail in CI.
 _ALLOWED_FILES: frozenset[str] = frozenset(
     {
+        "metaculus_bot/debate.py",  # debate model mapping and approximate prices
+        "metaculus_bot/bot_profiles.py",  # fallback values for per-bot debate configuration
         "metaculus_bot/llm_configs.py",  # forecaster roster + every support-model GeneralLlm
         "metaculus_bot/constants.py",  # bare ids for native-SDK callers that build no GeneralLlm
         "metaculus_bot/fallback_openrouter.py",  # DONATED_KEY_BLOCKED_GOOGLE_MODELS routing blocklist

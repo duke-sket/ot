@@ -37,8 +37,6 @@ import yaml
 from metaculus_bot.constants import (
     METACULUS_CLOSE_WINDOW_SECONDS,
     PER_QUESTION_WALL_CLOCK_DEADLINE,
-    PUBLISH_RESERVE_SECONDS,
-    TIME_BUDGET_FAST_PATH_THRESHOLD,
     WALL_CLOCK_STACKING_MIN_BUDGET,
 )
 
@@ -258,8 +256,6 @@ class TestScheduledBotCadence:
     """
 
     mantic_rel_path = ".github/workflows/run_bot_on_mantic.yaml"
-    _MANTIC_WINDOW_SECONDS = 3600
-    _MANTIC_MIN_ENTRIES = 3
 
     @staticmethod
     def _schedule(rel_path: str) -> list[str]:
@@ -275,16 +271,12 @@ class TestScheduledBotCadence:
         return {rel: crons for rel in _BOT_WORKFLOWS if (crons := self._schedule(rel))}
 
     def test_the_scheduled_bot_set_is_what_we_think_it_is(self) -> None:
-        # Derived from the files, then pinned: the two test workflows are dispatch-only
-        # (spending is the operator's choice), and a new cron on one of them would show up
-        # here rather than silently starting to publish on a schedule.
-        allowed = {
-            ".github/workflows/run_bot_on_mantic.yaml",
-            ".github/workflows/run_bot_on_metaculus_cup.yaml",
-            ".github/workflows/run_bot_on_minibench.yaml",
-            ".github/workflows/run_bot_on_tournament.yaml",
+        # The approved live workflows publish every 30 minutes. Cup and test workflows are manual only.
+        assert self.scheduled == {
+            ".github/workflows/run_bot_on_mantic.yaml": ["5 * * * *", "35 * * * *"],
+            ".github/workflows/run_bot_on_minibench.yaml": ["19 * * * *", "49 * * * *"],
+            ".github/workflows/run_bot_on_tournament.yaml": ["12 * * * *", "42 * * * *"],
         }
-        assert set(self.scheduled).issubset(allowed)
 
     def test_every_scheduled_bot_workflow_is_hourly_and_off_the_hour(self) -> None:
         for rel_path, crons in self.scheduled.items():
@@ -317,33 +309,14 @@ class TestScheduledBotCadence:
                 )
                 minutes[minute] = rel_path
 
-    def test_every_mantic_entry_fires_early_enough_for_the_full_research_path(self) -> None:
-        """Mantic questions open on the hour with 60-minute windows, so only early entries earn their keep.
-
-        The per-question budget is the close time minus now minus PUBLISH_RESERVE_SECONDS, and a
-        budget under TIME_BUDGET_FAST_PATH_THRESHOLD gets only the degraded research path, so an
-        entry later than the derived minute buys a worse forecast and the last quarter-hour (under
-        TIME_BUDGET_MIN_VIABLE_S) buys nothing. GitHub delivers about 22% of this repository's
-        scheduled firings (7 to 23 of 72 a day, measured 2026-08-27 to 2026-09-07), which is why
-        there are several early entries rather than one; the durable fix is an external dispatcher
-        (docs/operations.md "Scheduling reliability"). Two crons at :17/:47 would have forfeited
-        roughly half of all one-hour questions and given the :47 pickup only the fast path.
-        """
+    def test_mantic_runs_every_thirty_minutes(self) -> None:
+        """Mantic publishes twice an hour, starting five minutes after questions open."""
         if self.mantic_rel_path not in self.scheduled:
             return
         minutes = sorted(int(cron.split()[0]) for cron in self.scheduled[self.mantic_rel_path])
-        last_full_path_minute = (
-            self._MANTIC_WINDOW_SECONDS - PUBLISH_RESERVE_SECONDS - TIME_BUDGET_FAST_PATH_THRESHOLD
-        ) // 60
-        assert len(minutes) >= self._MANTIC_MIN_ENTRIES, (
-            f"{self.mantic_rel_path} has {len(minutes)} cron entry(ies); under GitHub's measured ~22% delivery a "
-            f"60-minute Mantic window needs at least {self._MANTIC_MIN_ENTRIES} early chances"
-        )
-        assert max(minutes) <= last_full_path_minute, (
-            f"{self.mantic_rel_path} fires at {minutes}, but a pickup after :{last_full_path_minute} of a "
-            "60-minute Mantic window falls under the fast-path threshold and gets only the degraded research "
-            "path; later entries buy little and the last quarter-hour buys nothing"
-        )
+        # The operator chose a live run every 30 minutes, so a second run can still catch
+        # questions that the first run missed.
+        assert minutes == [5, 35]
 
 
 class TestFetchDiagnosticCannotSpend:
@@ -500,7 +473,25 @@ class TestManticWorkflowSpendsOnlyPersonalKeys:
             raw = (_REPO_ROOT / rel_path).read_text()
             for secret_name in required_secrets:
                 assert f"secrets.{secret_name}" in raw, f"{rel_path} missing secrets.{secret_name}"
-            assert "bot_id: [bot_1, bot_2]" in raw, f"{rel_path} missing dual-bot matrix"
+            if rel_path == self.mantic_rel_path:
+                job = _workflow(rel_path)["jobs"]["forecast_job"]
+                assert "strategy" not in job
+                assert "matrix." not in raw
+                assert '--bot-id "bot_1"' in raw
+                expected_bot = "bot_1"
+            else:
+                assert "bot_id: [bot_1, bot_2]" in raw, f"{rel_path} missing dual-bot matrix"
+                expected_bot = "${{ matrix.bot_id }}"
+            if rel_path != ".github/workflows/run_bot_on_metaculus_cup.yaml":
+                workflow = _workflow(rel_path)
+                job = workflow["jobs"]["forecast_job"]
+                assert job["concurrency"] == {
+                    "group": "${{ github.workflow }}-" + expected_bot,
+                    "cancel-in-progress": False,
+                }
+                raw_workflow: Any = workflow
+                triggers = raw_workflow.get("on") or raw_workflow[True]
+                assert triggers["workflow_dispatch"]["inputs"]["dry_run"]["default"] is True
 
     def test_both_donated_routing_flags_are_forced_off(self) -> None:
         for flag in ("DONATED_OPENROUTER_KEY_ENABLED", "GEMINI_USE_DONATED_OPENROUTER_KEY"):

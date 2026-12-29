@@ -24,6 +24,12 @@ All per-bot settings live in a single file at the repo root: [`bots_config.toml`
 
 Providers default to OpenAI Responses API (`gpt-5.6-sol`, `gpt-5.5`) with automatic fallback to OpenRouter (`openai/gpt-5.6-sol`, `openai/gpt-5.5`) on provider errors.
 
+### Metaculus Tournaments and Accounts
+
+`--mode tournament` forecasts the Spring 2027 FutureEval Bot Tournament (project 33232, slug `spring-futureeval-2027`, starting 2027-01-25; forecasting ends 2027-05-01). `--mode minibench` forecasts the current MiniBench under the stable slug `minibench` (project 33234 as of 2026-12-29).
+
+Each run reads its account from the active token through `/api/users/me/`. The platform's `my_forecasts` data, also tied to that token, determines which questions the bot already forecast. As of 2026-12-29, Metaculus `bot_1` is `OracleDeckv1` (190782), Metaculus `bot_2` is `Tude` (279832), and Mantic uses `Tudeap` (101).
+
 ### Running Locally (Dry-Run Safe by Default)
 
 ```bash
@@ -39,13 +45,21 @@ DONATED_OPENROUTER_KEY_ENABLED=false uv run python main.py --mode mantic --only-
 # Dry-run on Metaculus test questions
 DONATED_OPENROUTER_KEY_ENABLED=false uv run python main.py --mode test_questions --bot-id bot_1 --dry-run
 
+# Dry-run on Metaculus tournaments
+DONATED_OPENROUTER_KEY_ENABLED=false uv run python main.py --mode tournament --bot-id bot_1 --dry-run
+DONATED_OPENROUTER_KEY_ENABLED=false uv run python main.py --mode minibench --bot-id bot_2 --dry-run
+
 # Run debate & workflow tests
 uv run pytest tests/test_debate.py tests/test_workflow_reliability.py -v
 ```
 
 ### GitHub Actions Workflows
 
-The four tournament workflows (`run_bot_on_mantic.yaml`, `run_bot_on_tournament.yaml`, `run_bot_on_metaculus_cup.yaml`, `run_bot_on_minibench.yaml`) each run a `bot_1` / `bot_2` matrix with all six repository secrets wired (`MANTIC_TOKEN`, `METACULUS_TOKEN`, `METACULUS_TOKEN_2`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `TAVILY_API_KEY`). Scheduled crons are intentionally disabled and manual `workflow_dispatch` defaults to `dry_run: true` until live posting is explicitly approved.
+- The Mantic workflow (`run_bot_on_mantic.yaml`) runs a single bot with the `bot_1` debate config and `MANTIC_TOKEN`.
+- The Metaculus tournament (`run_bot_on_tournament.yaml`) and MiniBench (`run_bot_on_minibench.yaml`) workflows run both `bot_1` and `bot_2`.
+- These three workflows run automatically every 30 minutes and publish forecasts: Mantic at :05/:35, tournament 33232 at :12/:42, and MiniBench at :19/:49 (UTC). Each workflow and bot has its own concurrency group.
+- Manual `workflow_dispatch` runs default to `dry_run: true`. The Metaculus Cup workflow is disabled.
+- All six repository secrets are passed to these workflows.
 
 ---
 

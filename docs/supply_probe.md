@@ -83,7 +83,7 @@ the sweep can classify:
 - Wherever `my_forecasts` does not answer (no token, or a payload that carries the block as
   null), a RESOLVED question is classified from that snapshot,
   `question.aggregations.recency_weighted.score_data.disagreement_forecasts.forecasts[]`, one entry
-  per competitor keyed by `author_id`, read against `MANTIC_BOT_USER_ID` (81, `nostreambot-bot`).
+  per competitor keyed by `author_id`, read against `MANTIC_BOT_USER_ID` (101, `Tudeap`); authenticated probes derive the account from the token.
   The snapshot is exactly what the platform scores, which is why every eventually-resolved
   question is measurable without a secret. A closed-but-unresolved question (null
   `disagreement_forecasts`), an open one (`score_data: {}`) and a resolved-but-unscored one (empty

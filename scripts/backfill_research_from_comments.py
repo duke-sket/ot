@@ -16,9 +16,10 @@ from typing import TextIO
 
 import requests
 
+from metaculus_bot.account_identity import offline_token_env, resolve_account
 from metaculus_bot.api_preflight import verify_metaculus_api_identity
 from metaculus_bot.performance_analysis.collector import (
-    DEFAULT_BOT_USER_ID,
+    BASE_URL,
     REQUEST_PACER,
     api_get,
     expand_truncated_comment,
@@ -34,16 +35,17 @@ FORECASTS_MARKER = "# FORECASTS"
 
 def get_token() -> str:
     """Load METACULUS_TOKEN from environment or .env file."""
-    token = os.environ.get("METACULUS_TOKEN")
+    token_env = offline_token_env("METACULUS_TOKEN")
+    token = os.environ.get(token_env)
     if not token:
         env_path = Path(".env")
         if env_path.exists():
             for line in env_path.read_text().splitlines():
-                if line.startswith("METACULUS_TOKEN="):
+                if line.startswith(f"{token_env}="):
                     token = line.split("=", 1)[1].strip().strip('"').strip("'")
                     break
     if not token:
-        logger.error("METACULUS_TOKEN not found in environment or .env file")
+        logger.error("%s not found in environment or .env file", token_env)
         sys.exit(1)
     return token
 
@@ -55,7 +57,7 @@ def fetch_all_comments(token: str) -> list[dict]:
     re-fetch every archived comment it already wrote (docs/performance_analysis.md, "The
     research archive's latest/ records come from three writers").
     """
-    return fetch_bot_comments(DEFAULT_BOT_USER_ID, token)
+    return fetch_bot_comments(resolve_account(BASE_URL, token).user_id, token)
 
 
 def get_question_id_for_post(post_id: int, token: str) -> int | None:
