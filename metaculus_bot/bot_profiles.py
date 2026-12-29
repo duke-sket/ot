@@ -46,6 +46,10 @@ def load_bot_profiles(config_path: Path | None = None) -> dict[str, BotProfile]:
         if not critic_models:
             raise ValueError(f"Bot profile {bot_id!r} must define at least one critic model")
 
+        free_raw = entry.get("free_fallback_models", list(base_env.free_fallback_models))
+        if not isinstance(free_raw, list) or any(not isinstance(m, str) for m in free_raw):
+            raise ValueError(f"Bot profile {bot_id!r}: free_fallback_models must be a list of model ids")
+
         cfg = DebateConfig(
             bot_id=str(entry.get("name", bot_id)),
             forecaster_model=str(entry.get("forecaster_model", base_env.forecaster_model)),
@@ -64,6 +68,7 @@ def load_bot_profiles(config_path: Path | None = None) -> dict[str, BotProfile]:
             max_search_calls_per_turn=base_env.max_search_calls_per_turn,
             request_timeout_s=base_env.request_timeout_s,
             extremize_k=entry.get("extremize_k", base_env.extremize_k),
+            free_fallback_models=tuple(m.strip() for m in free_raw),
         )
         profiles[bot_id] = BotProfile(
             bot_id=bot_id,

@@ -20,6 +20,7 @@ from metaculus_bot import cli as cli_module
 from metaculus_bot.account_identity import AccountIdentity
 from metaculus_bot.constants import MANTIC_BOT_USER_ID, METACULUS_BOT_USER_ID
 from metaculus_bot.credit_telemetry import reset_donated_key_state_cache
+from metaculus_bot.debate_free_fallback import reset_fallback_state
 from metaculus_bot.fallback_openrouter import (
     clear_deprecation_alerts,
     reset_credit_key_fallback_count,
@@ -645,3 +646,11 @@ def _stub_account_identity(request: pytest.FixtureRequest, monkeypatch: pytest.M
         supply_probe,
     ):
         monkeypatch.setattr(module, "resolve_account", fake)
+
+
+@pytest.fixture(autouse=True)
+def _reset_debate_fallback_state() -> Iterator[None]:
+    """Keep the debate circuit breaker isolated between tests."""
+    reset_fallback_state()
+    yield
+    reset_fallback_state()

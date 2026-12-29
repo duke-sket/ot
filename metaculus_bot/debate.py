@@ -21,6 +21,7 @@ search — Tavily news/web search via a single ``tavily_search`` function tool w
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -48,6 +49,22 @@ from forecasting_tools import (
 )
 from forecasting_tools.forecast_bots.forecast_bot import ResearchWithPredictions
 
+from metaculus_bot.debate_free_fallback import (
+    FREE_PROVIDER,
+    PROVIDER_ERRORS,
+    DebateModelsUnavailableError,
+    FreeModel,
+    check_embedded_error,
+    error_status,
+    forced_free_fallback,
+    free_model_blocked,
+    get_fallback_state,
+    get_free_models,
+    is_exhaustion_error,
+    mark_exhausted,
+    order_free_models,
+    remember_free_failure,
+)
 from metaculus_bot.probabilistic_tools.aggregation import satopaa_extremize
 
 logger = logging.getLogger(__name__)
@@ -69,6 +86,16 @@ _MODEL_TO_OPENROUTER: dict[str, str] = {
     "gpt-5.6-sol": "openai/gpt-5.6-sol",
     "gpt-5.5": "openai/gpt-5.5",
 }
+
+DEFAULT_FREE_FALLBACK_MODELS: tuple[str, ...] = (
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "z-ai/glm-5.3:free",
+    "google/gemma-4-31b-it:free",
+    "prime-intellect/intellect-4:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+)
 
 TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 
@@ -166,11 +193,18 @@ class DebateConfig:
     request_timeout_s: float = 180.0
     # Maximum sharpening of the final aggregate; 1.0 disables sharpening.
     extremize_k: float = 1.3
+    # Ordered free OpenRouter models used after paid providers run out of credit or quota.
+    free_fallback_models: tuple[str, ...] = DEFAULT_FREE_FALLBACK_MODELS
 
     def __post_init__(self) -> None:
         k = self.extremize_k
         if isinstance(k, bool) or not isinstance(k, (int, float)) or not math.isfinite(k) or not 1.0 <= k <= 2.0:
             raise ValueError(f"extremize_k must be a number between 1.0 and 2.0 (got {k!r})")
+        models: Any = self.free_fallback_models
+        if not isinstance(models, tuple) or any(
+            not isinstance(m, str) or not m.endswith(":free") or len(m) <= len(":free") for m in models
+        ):
+            raise ValueError("free_fallback_models must be a list of OpenRouter model ids ending in ':free'")
 
     @classmethod
     def from_env(cls) -> DebateConfig:
@@ -355,6 +389,37 @@ async def tavily_search(
     }
 
 
+FREE_MODEL_ERRORS: tuple[type[Exception], ...] = (
+    *PROVIDER_ERRORS,
+    AttributeError,
+    IndexError,
+    KeyError,
+    TypeError,
+)
+
+
+def _message_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for part in content:
+            text = part.get("text") if isinstance(part, dict) else getattr(part, "text", None)
+            if isinstance(text, str):
+                parts.append(text)
+        return " ".join(parts).strip()
+    return ""
+
+
+def _prefetch_query(messages: list[dict[str, str]]) -> str:
+    for message in messages:
+        content = message.get("content", "")
+        match = re.search(r"(?:^|\n)Question:\s*(.+)", content)
+        if match:
+            return match.group(1).strip()[:300]
+    return next((m.get("content", "")[:300] for m in messages if m.get("content")), "current news")
+
+
 class DebateWebSearchClient:
     """Calls OpenAI or OpenRouter with Tavily news search (or native web search fallback).
 
@@ -386,17 +451,29 @@ class DebateWebSearchClient:
         system_prompt: str,
         messages: list[dict[str, str]],
     ) -> ModelTurnResponse:
+        forced = forced_free_fallback()
         providers = self._available_providers()
-        if not providers:
+        if not providers and not forced:
             raise RuntimeError("No LLM API key available for debate. Set OPENAI_API_KEY and/or OPENROUTER_API_KEY.")
 
         errors: list[str] = []
-        for provider in providers:
+        use_free = forced
+        state = get_fallback_state()
+        for provider in [] if forced else providers:
+            if provider in state.exhausted:
+                use_free = True
+                errors.append(f"{provider}: skipped (exhausted earlier in this run)")
+                continue
             try:
                 if provider == "openai":
-                    return await self._complete_openai(model=model, system_prompt=system_prompt, messages=messages)
-                return await self._complete_openrouter(model=model, system_prompt=system_prompt, messages=messages)
-            except (openai.OpenAIError, aiohttp.ClientError, TimeoutError, RuntimeError, ValueError) as exc:
+                    resp = await self._complete_openai(model=model, system_prompt=system_prompt, messages=messages)
+                else:
+                    resp = await self._complete_openrouter(model=model, system_prompt=system_prompt, messages=messages)
+            except PROVIDER_ERRORS as exc:
+                exhausted = is_exhaustion_error(exc)
+                if exhausted:
+                    use_free = True
+                    mark_exhausted(provider, exc)
                 logger.warning(
                     "Debate provider=%s model=%s failed (%s: %s); trying fallback if available",
                     provider,
@@ -405,8 +482,247 @@ class DebateWebSearchClient:
                     str(exc)[:240],
                 )
                 errors.append(f"{provider}: {type(exc).__name__}: {exc}")
+            else:
+                logger.info(
+                    "DEBATE_MODEL bot=%s provider=%s model=%s search=%s searches=%d",
+                    self._config.bot_id,
+                    resp.provider,
+                    resp.model,
+                    resp.search_backend,
+                    resp.usage.web_searches,
+                )
+                return resp
 
-        raise RuntimeError(f"All debate providers failed for model={model}: {'; '.join(errors)}")
+        if not use_free:
+            raise RuntimeError(f"All debate providers failed for model={model}: {'; '.join(errors)}")
+        try:
+            resp = await self._complete_free(system_prompt=system_prompt, messages=messages, errors=errors)
+        except DebateModelsUnavailableError as exc:
+            raise DebateModelsUnavailableError(
+                f"All debate providers failed for model={model}, including free fallback: {str(exc)[:2000]}"
+            ) from exc
+        logger.info(
+            "DEBATE_MODEL bot=%s provider=%s model=%s search=%s searches=%d",
+            self._config.bot_id,
+            resp.provider,
+            resp.model,
+            resp.search_backend,
+            resp.usage.web_searches,
+        )
+        return resp
+
+    async def _complete_free(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        errors: list[str],
+    ) -> ModelTurnResponse:
+        if not os.environ.get("OPENROUTER_API_KEY", "").strip():
+            errors.append("free fallback: OPENROUTER_API_KEY is not set")
+            raise DebateModelsUnavailableError("; ".join(errors))
+        preferred = self._config.free_fallback_models
+        try:
+            catalog = await get_free_models() if preferred else []
+        except PROVIDER_ERRORS as exc:
+            errors.append(f"free catalog: {type(exc).__name__}: {exc}")
+            raise DebateModelsUnavailableError("; ".join(errors)) from exc
+
+        ordered = order_free_models(catalog, preferred)
+        by_id = {m.id: m for m in catalog}
+        tavily_key = self._tavily_key()
+        if tavily_key:
+            for model_id in ordered:
+                if not by_id[model_id].supports_tools:
+                    continue
+                resp = await self._try_free_tool_model(model_id, system_prompt, messages, errors)
+                if resp is not None:
+                    return resp
+                if get_fallback_state().free_daily_exhausted:
+                    break
+            if get_fallback_state().free_daily_exhausted:
+                raise DebateModelsUnavailableError("; ".join(errors))
+
+        return await self._complete_free_without_tools(
+            catalog=catalog,
+            ordered=ordered,
+            system_prompt=system_prompt,
+            messages=messages,
+            errors=errors,
+        )
+
+    async def _try_free_tool_model(
+        self,
+        model_id: str,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        errors: list[str],
+    ) -> ModelTurnResponse | None:
+        if free_model_blocked(model_id):
+            errors.append(f"{model_id}: skipped (recently unavailable)")
+            return None
+        try:
+            return await self._free_chat(model=model_id, system_prompt=system_prompt, messages=messages, use_tools=True)
+        except FREE_MODEL_ERRORS as exc:
+            remember_free_failure(model_id, exc)
+            logger.warning(
+                "DEBATE_FREE_FAILED model=%s status=%s error=%s; trying next free model",
+                model_id,
+                error_status(exc),
+                str(exc)[:240],
+            )
+            errors.append(f"{model_id}: {type(exc).__name__}: {str(exc)[:240]}")
+            return None
+
+    async def _complete_free_without_tools(
+        self,
+        *,
+        catalog: list[FreeModel],
+        ordered: list[str],
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        errors: list[str],
+    ) -> ModelTurnResponse:
+        if get_fallback_state().free_daily_exhausted or not ordered:
+            raise DebateModelsUnavailableError("; ".join(errors) or "No free models available")
+        logger.warning("DEBATE_FREE_NO_TOOLS: prefetching Tavily results and using free models without tools")
+        tavily_key = self._tavily_key()
+        research = ""
+        searches = 0
+        if tavily_key:
+            query = _prefetch_query(messages)
+            research = await self._run_tavily_tool(
+                json.dumps({"query": query, "topic": "general", "max_results": self._config.tavily_max_results}),
+                tavily_key,
+            )
+            searches = 1
+            recent = await self._run_tavily_tool(
+                json.dumps({"query": query, "topic": "news", "max_results": self._config.tavily_max_results}),
+                tavily_key,
+            )
+            searches += 1
+            research = f"Web results: {research}\nNews results: {recent}"
+
+        prompt = (
+            system_prompt + "\n\nNo search tools are available for this turn. Do not call any tools. "
+            "Use the search results supplied in the user message, if any, and write your final forecast now."
+        )
+        prepared = [dict(m) for m in messages]
+        note = (
+            f"=== PREFETCHED TAVILY SEARCH RESULTS ===\n{research}"
+            if tavily_key
+            else "No Tavily search is available for this turn."
+        )
+        prepared.append({"role": "user", "content": note})
+
+        # Prefer models that never advertise tools; the tool-capable ones already failed this turn.
+        tool_support = {m.id: m.supports_tools for m in catalog}
+        candidates = list(ordered)
+        if tavily_key:
+            candidates = [m for m in ordered if not tool_support[m]] + [m for m in ordered if tool_support[m]]
+        else:
+            candidates = [m for m in ordered if not free_model_blocked(m)]
+
+        for model_id in candidates:
+            try:
+                resp = await self._free_chat(model=model_id, system_prompt=prompt, messages=prepared, use_tools=False)
+            except FREE_MODEL_ERRORS as exc:
+                remember_free_failure(model_id, exc)
+                logger.warning(
+                    "DEBATE_FREE_FAILED model=%s no_tools=true status=%s error=%s; trying next free model",
+                    model_id,
+                    error_status(exc),
+                    str(exc)[:240],
+                )
+                errors.append(f"{model_id} (no tools): {type(exc).__name__}: {str(exc)[:240]}")
+                if get_fallback_state().free_daily_exhausted:
+                    break
+                continue
+            resp.usage.web_searches += searches
+            resp.search_backend = "tavily-prefetched" if tavily_key else "none"
+            return resp
+        raise DebateModelsUnavailableError("; ".join(errors) or "No free models available")
+
+    async def _free_chat(
+        self,
+        *,
+        model: str,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        use_tools: bool,
+    ) -> ModelTurnResponse:
+        # Free-tier rate limits are frequent: move to the next model instead of retrying the same one.
+        async with openai.AsyncOpenAI(
+            api_key=os.environ["OPENROUTER_API_KEY"],
+            base_url="https://openrouter.ai/api/v1",
+            timeout=min(self._config.request_timeout_s, 120.0),
+            max_retries=0,
+        ) as client:
+            chat_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+            chat_messages.extend({"role": m["role"], "content": m["content"]} for m in messages)
+            usage = UsageStats()
+            for _ in range(self._config.max_search_calls_per_turn + 3):
+                kwargs: dict[str, Any] = {"model": model, "messages": chat_messages}
+                if use_tools and usage.web_searches < self._config.max_search_calls_per_turn:
+                    kwargs["tools"] = [{"type": "function", "function": TAVILY_FUNCTION_SCHEMA}]
+                # Enforce a wall-clock limit even if the provider keeps sending keepalive bytes.
+                async with asyncio.timeout(min(self._config.request_timeout_s, 120.0)):
+                    resp = await client.chat.completions.create(**kwargs)
+                check_embedded_error(resp)
+                self._accumulate_openrouter_usage(usage, model, resp)
+                usage.estimated_cost_usd = 0.0
+                if not resp.choices:
+                    raise RuntimeError(f"Free OpenRouter model {model} returned no choices")
+                msg = resp.choices[0].message
+                tool_calls = msg.tool_calls or []
+                if not tool_calls:
+                    text = _message_text(msg.content)
+                    if not text:
+                        raise RuntimeError(f"Free OpenRouter model {model} returned empty content")
+                    return ModelTurnResponse(
+                        text=text,
+                        model=model,
+                        provider=FREE_PROVIDER,
+                        search_backend="tavily" if use_tools else "none",
+                        usage=usage,
+                    )
+                if not use_tools:
+                    raise RuntimeError(f"Free OpenRouter model {model} requested tools when none were offered")
+                await self._append_free_tool_results(chat_messages, msg, usage)
+        raise RuntimeError(f"Free OpenRouter model {model} did not finish within the tool-call limit")
+
+    async def _append_free_tool_results(self, chat_messages: list[dict[str, Any]], msg: Any, usage: UsageStats) -> None:
+        calls = msg.tool_calls or []
+        assistant: dict[str, Any] = {"role": "assistant", "content": msg.content or ""}
+        serialized: list[dict[str, Any]] = []
+        for tc in calls:
+            function = getattr(tc, "function", None)
+            if function is None:
+                raise RuntimeError("Free OpenRouter model returned an unsupported tool call")
+            serialized.append(
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {"name": function.name, "arguments": function.arguments},
+                }
+            )
+        assistant["tool_calls"] = serialized
+        reasoning_details = getattr(msg, "reasoning_details", None)
+        if reasoning_details:
+            assistant["reasoning_details"] = reasoning_details
+        chat_messages.append(assistant)
+        for call in serialized:
+            function = call["function"]
+            if function["name"] != "tavily_search":
+                content = json.dumps({"error": "Only tavily_search is permitted."})
+            elif usage.web_searches >= self._config.max_search_calls_per_turn:
+                content = json.dumps(
+                    {"notice": "Search limit reached for this turn. Produce your final forecast now.", "results": []}
+                )
+            else:
+                usage.web_searches += 1
+                content = await self._run_tavily_tool(function["arguments"] or "{}", self._tavily_key())
+            chat_messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
 
     async def _run_tavily_tool(self, raw_arguments: str, api_key: str) -> str:
         try:
@@ -584,6 +900,7 @@ class DebateWebSearchClient:
                 if searches_done < self._config.max_search_calls_per_turn:
                     kwargs["tools"] = tools
                 resp = await client.chat.completions.create(**kwargs)
+                check_embedded_error(resp)
                 self._accumulate_openrouter_usage(usage, or_model, resp)
                 msg = resp.choices[0].message
                 tool_calls = msg.tool_calls or []
@@ -657,6 +974,7 @@ class DebateWebSearchClient:
             model=or_model,
             messages=cast(Any, chat_messages),
         )
+        check_embedded_error(resp)
         self._accumulate_openrouter_usage(usage, or_model, resp)
         text = (resp.choices[0].message.content or "").strip()
         if not text:
@@ -1312,10 +1630,18 @@ async def _call_and_parse(
             pred = parse_prediction(question, retry_resp.text)
         except ValueError as retry_err:
             if not isinstance(question, NumericQuestion):
+                if retry_resp.provider == FREE_PROVIDER:
+                    raise DebateModelsUnavailableError(
+                        f"Free model {retry_resp.model} returned no usable forecast: {retry_err}"
+                    ) from retry_err
                 raise
             try:
                 pred = _project_extreme_numeric_prediction(question, retry_resp.text)
             except (ValueError, KeyError, TypeError):
+                if retry_resp.provider == FREE_PROVIDER:
+                    raise DebateModelsUnavailableError(
+                        f"Free model {retry_resp.model} returned no usable forecast: {retry_err}"
+                    ) from retry_err
                 raise retry_err from None
             logger.warning(
                 "Numeric forecast from model=%s remained entirely beyond an open bound; projected to nearest edge",
@@ -1536,6 +1862,23 @@ async def run_debate(  # noqa: PLR0914, PLR0915
         total_usage.total_tokens,
         total_usage.web_searches,
         total_usage.estimated_cost_usd,
+    )
+
+    turn_models: list[str] = []
+    turns: list[DebateTurn] = [initial_turn]
+    for completed_round in rounds:
+        turns.append(completed_round.critic_turn)
+        if completed_round.forecaster_update is not None:
+            turns.append(completed_round.forecaster_update)
+    for turn in turns:
+        label = f"{turn.role}={turn.provider}:{turn.model}"
+        if label not in turn_models:
+            turn_models.append(label)
+    logger.info(
+        "DEBATE_FORECAST_MODELS qid=%s bot=%s models=%s",
+        question.id_of_question,
+        cfg.bot_id,
+        ",".join(turn_models),
     )
 
     return DebateResult(

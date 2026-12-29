@@ -24,6 +24,8 @@ All per-bot settings live in a single file at the repo root: [`bots_config.toml`
 
 Providers default to OpenAI Responses API (`gpt-5.6-sol`, `gpt-5.5`) with automatic fallback to OpenRouter (`openai/gpt-5.6-sol`, `openai/gpt-5.5`) on provider errors.
 
+If both paid providers are exhausted (OpenAI quota or billing errors, OpenRouter HTTP 402 or key limits, or persistent HTTP 429 after retries), the debate switches to free OpenRouter models. The bot checks the live OpenRouter model catalog and tries the per-bot ordered list free_fallback_models, using only zero-priced models that support the tavily_search tool. If one is rate-limited, it tries the next. If no tool-capable free model works, it prefetches Tavily results into the prompt and uses a free model without tools. An empty list disables this fallback. Exhausted providers are skipped for the rest of that run and tried again on the next run. FORCE_FREE_FALLBACK=1 forces the free path. Each forecast logs the model and provider used for every turn. If no model completes a debate after switching to free models, the bot skips that question without publishing it.
+
 ### Metaculus Tournaments and Accounts
 
 `--mode tournament` forecasts the Spring 2027 FutureEval Bot Tournament (project 33232, slug `spring-futureeval-2027`, starting 2027-01-25; forecasting ends 2027-05-01). `--mode minibench` forecasts the current MiniBench under the stable slug `minibench` (project 33234 as of 2026-12-29).

@@ -53,6 +53,7 @@ from metaculus_bot.constants import (
     env_flag_enabled,
 )
 from metaculus_bot.debate import DebateConfig, run_debate_for_pipeline
+from metaculus_bot.debate_free_fallback import DebateModelsUnavailableError, contains_unavailable_error
 from metaculus_bot.degradation_counters import (
     DegradationSnapshot,
     alertable_total,
@@ -665,7 +666,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         reset_publish_attempt_failures()
         reset_publish_skipped_closed()
 
-        results = await super().forecast_questions(questions, return_exceptions)
+        results = await self._forecast_with_debate_fallback(questions, return_exceptions=return_exceptions)
 
         log_pchip_summary()
 
@@ -681,6 +682,27 @@ class TemplateForecaster(CompactLoggingForecastBot):
         self._research.log_provider_degradation_summary()
 
         return results
+
+    async def _forecast_with_debate_fallback(
+        self, questions: Sequence[MetaculusQuestion], *, return_exceptions: bool
+    ) -> list[ForecastReport] | list[ForecastReport | BaseException]:
+        if not self.debate_mode:
+            return await super().forecast_questions(questions, return_exceptions)
+        collected = await super().forecast_questions(questions, return_exceptions=True)
+        kept: list[ForecastReport | BaseException] = []
+        for result in collected:
+            if isinstance(result, BaseException) and contains_unavailable_error(result):
+                logger.warning(
+                    "DEBATE_QUESTION_SKIPPED: no model completed the forecast; nothing published: %s",
+                    str(result)[:500],
+                )
+                continue
+            kept.append(result)
+        if not return_exceptions:
+            for result in kept:
+                if isinstance(result, BaseException):
+                    raise result
+        return cast(Any, kept)
 
     @property
     def _research_provider_failure_count(self) -> int:
@@ -941,11 +963,19 @@ class TemplateForecaster(CompactLoggingForecastBot):
         notepad.total_research_reports_attempted += 1
         cfg = self._debate_config or DebateConfig.from_env()
         market_snapshot = await self._fetch_prediction_market_snapshot(question, cfg)
-        rwp, _debate_result = await run_debate_for_pipeline(
-            question,
-            config=cfg,
-            market_snapshot=market_snapshot,
-        )
+        try:
+            rwp, _debate_result = await run_debate_for_pipeline(
+                question,
+                config=cfg,
+                market_snapshot=market_snapshot,
+            )
+        except DebateModelsUnavailableError:
+            logger.warning(
+                "DEBATE_SKIP qid=%s bot=%s: all available models failed; question left unforecast for the next run",
+                question.id_of_question,
+                cfg.bot_id,
+            )
+            raise
         self._contributing_forecasters[question.id_of_question] += len(rwp.predictions)
         return rwp
 
