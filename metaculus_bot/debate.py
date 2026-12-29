@@ -48,6 +48,8 @@ from forecasting_tools import (
 )
 from forecasting_tools.forecast_bots.forecast_bot import ResearchWithPredictions
 
+from metaculus_bot.probabilistic_tools.aggregation import satopaa_extremize
+
 logger = logging.getLogger(__name__)
 
 ProviderName = Literal["openai", "openrouter"]
@@ -162,6 +164,13 @@ class DebateConfig:
     tavily_max_results: int = 5
     max_search_calls_per_turn: int = 3
     request_timeout_s: float = 180.0
+    # Maximum sharpening of the final aggregate; 1.0 disables sharpening.
+    extremize_k: float = 1.3
+
+    def __post_init__(self) -> None:
+        k = self.extremize_k
+        if isinstance(k, bool) or not isinstance(k, (int, float)) or not math.isfinite(k) or not 1.0 <= k <= 2.0:
+            raise ValueError(f"extremize_k must be a number between 1.0 and 2.0 (got {k!r})")
 
     @classmethod
     def from_env(cls) -> DebateConfig:
@@ -189,6 +198,7 @@ class DebateConfig:
             tavily_enabled=tavily_flag,
             prediction_markets_enabled=pm_flag,
             max_search_calls_per_turn=max(1, _env_int("DEBATE_MAX_SEARCH_CALLS_PER_TURN", 3)),
+            extremize_k=_env_float("DEBATE_EXTREMIZE_K", 1.3),
         )
 
 
@@ -251,6 +261,8 @@ class DebateResult:
     final_distance: float
     aggregation_method: str
     total_usage: UsageStats
+    aggregated_prediction: PredictionValue | None = None
+    extremize_k: float = 1.0
 
 
 class DebateModelClient(Protocol):
@@ -682,11 +694,23 @@ class DebateWebSearchClient:
 # Prompt builders
 # ---------------------------------------------------------------------------
 
+DECISIVE_FORECASTING_GUIDANCE = (
+    "When a liquid prediction market price or a clear base rate exists, anchor your forecast on it and "
+    "move away only for specific evidence. Be willing to give decisive forecasts, including as far as 3% "
+    "or 97% for binary questions when the evidence supports it. Do not hover near the middle without a "
+    "reason, and do not be overconfident beyond what the evidence supports. For any binary forecast "
+    "between 30% and 70%, state the specific reason the evidence is genuinely balanced; if you cannot, "
+    'move toward the side the evidence favors. Add an "evidence_strength" field to your final JSON object'
+    ' with the value "weak", "moderate", or "strong", rating how strong the evidence behind your forecast'
+    " is."
+)
+
 FORECASTER_SYSTEM_PROMPT = (
     "You are an expert calibrated superforecaster competing in a forecasting tournament. "
     "You have access ONLY to web/news search to gather up-to-date facts, base rates, and "
     "recent developments. Be rigorous, avoid anchoring on headlines, check base rates and "
-    "resolution criteria carefully, and always end your response with the exact JSON block requested."
+    "resolution criteria carefully, and always end your response with the exact JSON block requested. "
+    + DECISIVE_FORECASTING_GUIDANCE
 )
 
 CRITIC_SYSTEM_PROMPT = (
@@ -697,7 +721,11 @@ CRITIC_SYSTEM_PROMPT = (
     "calibrated forecast. Do not agree out of politeness, and do not disagree for the sake of it: "
     "if the forecaster's number is well-calibrated, say so and propose a close number; if it has "
     "blind spots, explain them crisply and give your independent estimate. Always end your "
-    "response with the exact JSON block requested."
+    "response with the exact JSON block requested. Check specifically whether the forecaster "
+    "ignored a liquid prediction market or a clear base rate. If the forecaster's binary "
+    "probability is between 30% and 70%, check whether it gives a specific reason the evidence "
+    "is genuinely balanced; if not, challenge that hedging and propose a forecast on the side "
+    "the evidence favors. " + DECISIVE_FORECASTING_GUIDANCE
 )
 
 
@@ -1108,6 +1136,107 @@ def aggregate_debate_predictions(
     raise TypeError(f"Unsupported question type: {type(question).__name__}")
 
 
+def _evidence_level(text: str) -> float | None:
+    """Read the model's evidence rating; missing or unrecognized ratings return None."""
+    obj = _extract_json_object(text)
+    if obj is None:
+        return None
+    rating = obj.get("evidence_strength")
+    if not isinstance(rating, str):
+        return None
+    return {"weak": 0.0, "moderate": 2.0 / 3.0, "strong": 1.0}.get(rating.strip().lower())
+
+
+def effective_extremize_k(
+    config: DebateConfig,
+    *,
+    agreed: bool,
+    agreement_round: int | None,
+    forecaster_reasoning: str,
+    critic_reasoning: str,
+) -> float:
+    """Scale sharpening by the weaker evidence rating of the two final debaters."""
+    if not agreed or agreement_round is None:
+        return 1.0
+    levels = [_evidence_level(forecaster_reasoning), _evidence_level(critic_reasoning)]
+    known = [level for level in levels if level is not None]
+    if not known:
+        strength = 2.0 / 3.0
+    elif len(known) == 1:
+        strength = min(known[0], 2.0 / 3.0)
+    else:
+        strength = min(known)
+    # A late agreement is less decisive than an early one.
+    if agreement_round >= 4:
+        strength *= 0.5
+    elif agreement_round == 3:
+        strength *= 0.75
+    return 1.0 + (config.extremize_k - 1.0) * strength
+
+
+def _floor_option_probabilities(values: list[float], minimum: float = 0.01) -> list[float]:
+    """Enforce a minimum per option while keeping the probabilities summing to one."""
+    n = len(values)
+    if n == 0:
+        return []
+    if n * minimum >= 1.0:
+        # An unfulfillable floor (over 100 options): distribute as evenly as possible.
+        return [1.0 / n] * n
+    total = sum(values)
+    probs = [v / total for v in values] if total > 0 else [1.0 / n] * n
+    floored: set[int] = set()
+    while True:
+        remaining = 1.0 - minimum * len(floored)
+        free_mass = sum(p for i, p in enumerate(probs) if i not in floored)
+        free_count = n - len(floored)
+        result = [
+            minimum if i in floored else remaining * (p / free_mass if free_mass > 0 else 1.0 / free_count)
+            for i, p in enumerate(probs)
+        ]
+        new = {i for i, p in enumerate(result) if p < minimum and i not in floored}
+        if not new:
+            return result
+        floored.update(new)
+
+
+def extremize_debate_prediction(question: MetaculusQuestion, prediction: PredictionValue, k: float) -> PredictionValue:
+    """Sharpen the aggregated forecast, then apply the final safety limits."""
+    if not math.isfinite(k) or k < 1.0:
+        raise ValueError(f"extremize k must be finite and >= 1 (got {k})")
+    if isinstance(question, BinaryQuestion):
+        assert isinstance(prediction, (int, float))
+        p = float(prediction)
+        sharpened = p if k == 1.0 else satopaa_extremize([p], alpha=k)
+        return max(0.02, min(0.98, sharpened))
+
+    if isinstance(question, MultipleChoiceQuestion):
+        assert isinstance(prediction, PredictedOptionList)
+        options = prediction.predicted_options
+        powered = [max(0.0, float(o.probability)) ** k for o in options]
+        floored = _floor_option_probabilities(powered)
+        if k == 1.0 and all(o.probability >= 0.01 for o in options):
+            return prediction
+        return PredictedOptionList(
+            predicted_options=[
+                PredictedOption(option_name=o.option_name, probability=p) for o, p in zip(options, floored, strict=True)
+            ]
+        )
+
+    if isinstance(question, NumericQuestion):
+        assert isinstance(prediction, NumericDistribution)
+        if k == 1.0:
+            return prediction
+        pcts = _declared_percentile_map(prediction)
+        median = _interp_percentile(pcts, 50)
+        # Narrow only half as strongly as the probability sharpening.
+        scale = 1.0 / (1.0 + 0.5 * (k - 1.0))
+        narrowed = {p: median + (v - median) * scale for p, v in pcts.items()}
+        # The forecaster pipeline applies the existing numeric tail floors before publishing.
+        return _build_valid_numeric_distribution(question, narrowed)
+
+    raise TypeError(f"Unsupported question type for debate: {type(question).__name__}")
+
+
 # ---------------------------------------------------------------------------
 # Core debate loop
 # ---------------------------------------------------------------------------
@@ -1373,7 +1502,24 @@ async def run_debate(  # noqa: PLR0914, PLR0915
             agreement_round = round_num
             break
 
-    final_prediction = aggregate_debate_predictions(question, current_pred, last_critic_pred)
+    aggregated_prediction = aggregate_debate_predictions(question, current_pred, last_critic_pred)
+    k = effective_extremize_k(
+        cfg,
+        agreed=agreed,
+        agreement_round=agreement_round,
+        forecaster_reasoning=current_reasoning,
+        critic_reasoning=rounds[-1].critic_turn.reasoning if rounds else "",
+    )
+    final_prediction = extremize_debate_prediction(question, aggregated_prediction, k)
+    logger.info(
+        "DEBATE_EXTREMIZE qid=%s bot=%s k=%.3f configured_k=%.3f before=%s after=%s",
+        question.id_of_question,
+        cfg.bot_id,
+        k,
+        cfg.extremize_k,
+        format_prediction_brief(question, aggregated_prediction),
+        format_prediction_brief(question, final_prediction),
+    )
     aggregation_method = (
         f"agreed_midpoint_round_{agreement_round}"
         if agreed and agreement_round is not None
@@ -1402,6 +1548,8 @@ async def run_debate(  # noqa: PLR0914, PLR0915
         final_distance=final_distance,
         aggregation_method=aggregation_method,
         total_usage=total_usage,
+        aggregated_prediction=aggregated_prediction,
+        extremize_k=k,
     )
 
 

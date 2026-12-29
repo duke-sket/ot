@@ -63,6 +63,7 @@ def load_bot_profiles(config_path: Path | None = None) -> dict[str, BotProfile]:
             tavily_max_results=base_env.tavily_max_results,
             max_search_calls_per_turn=base_env.max_search_calls_per_turn,
             request_timeout_s=base_env.request_timeout_s,
+            extremize_k=entry.get("extremize_k", base_env.extremize_k),
         )
         profiles[bot_id] = BotProfile(
             bot_id=bot_id,

@@ -262,7 +262,8 @@ async def test_debate_early_agreement_on_round_1() -> None:
     assert result.agreement_round == 1
     assert len(result.rounds) == 1
     assert result.rounds[0].forecaster_update is None
-    assert result.final_prediction == pytest.approx(0.41)
+    assert result.aggregated_prediction == pytest.approx(0.41)
+    assert result.final_prediction == pytest.approx((0.41 / 0.59) ** 1.2 / (1 + (0.41 / 0.59) ** 1.2))
     assert len(client.calls) == 2
     assert result.total_usage.web_searches == 2
 
@@ -367,8 +368,9 @@ async def test_forecaster_debate_mode_bypasses_legacy_research() -> None:
         patch("metaculus_bot.debate.DebateWebSearchClient", return_value=fake_client),
     ):
         report = await bot.forecast_question(q)
-        assert report.prediction == pytest.approx(0.61)
-        assert "# Forecast: 61.0%" in report.explanation
+        expected = (0.61 / 0.39) ** 1.2 / (1 + (0.61 / 0.39) ** 1.2)
+        assert report.prediction == pytest.approx(expected)
+        assert f"# Forecast: {expected:.1%}" in report.explanation
         assert "**Convergence:**" in report.explanation
         assert report.explanation.startswith("# Forecast:")
         assert "STACKER" not in report.explanation
