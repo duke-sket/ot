@@ -4,6 +4,7 @@ import logging
 import os
 import sys
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import replace
 from typing import Any, Literal, NamedTuple, get_args
 
 from forecasting_tools import ForecastReport
@@ -64,7 +65,7 @@ from metaculus_bot.mantic import (
     preflight_mantic_tournaments,
     reset_post_drop_count,
 )
-from metaculus_bot.publish_hardening import apply_publish_hardening, set_published_comment_texts
+from metaculus_bot.publish_hardening import apply_publish_hardening
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from metaculus_bot.run_status import RUN_STATUS, record_cli_failure, write_run_status_from_environment
 
@@ -449,10 +450,6 @@ def _run_cli() -> None:  # noqa: PLR0914
     """
     run_mode, only_posts, dry_run, use_debate, bot_id = _parse_cli_args()
     bot_profile = get_bot_profile(bot_id)
-    set_published_comment_texts(
-        metaculus=bot_profile.comment_for("metaculus"),
-        mantic=bot_profile.comment_for("mantic"),
-    )
     if run_mode != "mantic":
         activate_bot_metaculus_token(bot_profile)
     _configure_process(run_mode)
@@ -505,7 +502,14 @@ def _run_cli() -> None:  # noqa: PLR0914
         llms=llms,
         metaculus_client=metaculus_client,
         debate_mode=use_debate,
-        debate_config=bot_profile.debate_config if use_debate else None,
+        debate_config=(
+            replace(
+                bot_profile.debate_config,
+                display_name=bot_profile.display_name_for("mantic" if run_mode == "mantic" else "metaculus"),
+            )
+            if use_debate
+            else None
+        ),
     )
 
     # Installed before the first completion. See docs/operations.md "Credit telemetry and the refill floor".

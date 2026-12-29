@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import yaml
@@ -14,9 +15,12 @@ from forecasting_tools import MetaculusClient
 from metaculus_bot import cli, debate, debate_free_fallback, publish_hardening
 from metaculus_bot.bot_profiles import get_bot_profile, load_bot_profiles
 from metaculus_bot.debate import CRITIC_SYSTEM_PROMPT, DebateConfig, DebateWebSearchClient, ModelTurnResponse
+from metaculus_bot.forecaster import TemplateForecaster
 from metaculus_bot.mantic import ManticClient, build_mantic_client
 from tests.cli_test_helpers import _cli_main_test_mode, _forecaster_class, _mantic_env
-from tests.test_debate import _make_binary_q
+from tests.test_debate import _make_binary_q, _ScriptedClient
+
+fence = chr(96) * 3
 
 ROOT = Path(__file__).resolve().parent.parent
 MESSAGES = [{"role": "user", "content": "Question: Will Event X occur?"}]
@@ -120,7 +124,7 @@ async def test_cache_normalizes_only_within_client(searches: AsyncMock) -> None:
         ("bot_2", "mantic", "mantic", "Tude"),
     ],
 )
-def test_cli_routes_accounts_and_posts_exact_comments(
+def test_cli_routes_accounts_and_publishes_brief_comments(
     monkeypatch: pytest.MonkeyPatch, bot: str, mode: str, platform: str, expected: str
 ) -> None:
     _mantic_env(monkeypatch)
@@ -169,6 +173,26 @@ def test_cli_routes_accounts_and_posts_exact_comments(
     else:
         client = MetaculusClient(token=expected_token)
 
+    cfg = forecaster.call_args.kwargs["debate_config"]
+    assert cfg.display_name == expected
+    template = TemplateForecaster(
+        publish_reports_to_metaculus=False,
+        debate_mode=True,
+        debate_config=cfg,
+    )
+    fake = _ScriptedClient(
+        [
+            "Recent market pricing and revised data support these odds. A second point follows.\n"
+            + fence
+            + 'json\n{"probability": 0.40}\n'
+            + fence,
+            '{"probability": 0.42}',
+        ]
+    )
+    with patch("metaculus_bot.debate.DebateWebSearchClient", return_value=fake):
+        monkeypatch.setattr(template, "_fetch_prediction_market_snapshot", AsyncMock(return_value=""))
+        report = asyncio.run(template.forecast_question(_make_binary_q()))
+
     posted: list[tuple[int, str, bool]] = []
 
     def original(self: MetaculusClient, post_id: int, comment_text: str, is_private: bool = True) -> None:
@@ -176,9 +200,21 @@ def test_cli_routes_accounts_and_posts_exact_comments(
 
     wrapped = publish_hardening._wrap_with_timeout_retry("post_question_comment", original)
     monkeypatch.setattr(publish_hardening, "RUN_STATUS", MagicMock())
-    wrapped(client, 1112, "Long internal explanation", is_private=False)
-    wrapped(client, post_id=1113, comment_text="Another explanation")
-    assert posted == [(1112, expected, False), (1113, expected, True)]
+    wrapped(client, 1112, report.explanation, is_private=False)
+    wrapped(client, post_id=1113, comment_text=report.explanation)
+    assert len(posted) == 2
+    assert posted[0] == (1112, report.explanation, False)
+    assert posted[1] == (1113, report.explanation, True)
+    parts = report.explanation.split("\n\n")
+    assert len(parts) == 3
+    assert parts[0].startswith("# Forecast: ")
+    assert parts[1] == "**Key drivers:** Recent market pricing and revised data support these odds."
+    assert parts[2] == (
+        f"**Convergence:** Debate ({expected}) converged in Round 1 (distance 0.020; 2 Tavily searches)."
+    )
+    assert "bot_1" not in report.explanation
+    assert "bot_2" not in report.explanation
+    assert "gpt-5.6-sol" not in report.explanation
 
 
 def test_missing_second_mantic_token_does_not_use_first(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -188,14 +224,14 @@ def test_missing_second_mantic_token_does_not_use_first(monkeypatch: pytest.Monk
         build_mantic_client(get_bot_profile("bot_2").mantic_token_env)
 
 
-def test_comment_text_is_configurable(tmp_path: Path) -> None:
+def test_display_name_is_configurable(tmp_path: Path) -> None:
     path = tmp_path / "bots.toml"
-    path.write_text('[bots.bot_2]\ncomment_text = { metaculus = "Custom A", mantic = "Custom B" }\n')
+    path.write_text('[bots.bot_2]\ndisplay_name = { metaculus = "Custom A", mantic = "Custom B" }\n')
     profile = load_bot_profiles(path)["bot_2"]
-    assert profile.comment_for("metaculus") == "Custom A"
-    assert profile.comment_for("mantic") == "Custom B"
-    path.write_text('[bots.bot_2]\ncomment_text = { mantic = "" }\n')
-    with pytest.raises(ValueError, match="comment_text"):
+    assert profile.display_name_for("metaculus") == "Custom A"
+    assert profile.display_name_for("mantic") == "Custom B"
+    path.write_text('[bots.bot_2]\ndisplay_name = { mantic = "" }\n')
+    with pytest.raises(ValueError, match="display_name"):
         load_bot_profiles(path)
 
 

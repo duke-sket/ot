@@ -1,7 +1,7 @@
 # Per-bot configuration for dual-bot forecasting runs.
 # Metaculus and Mantic workflows both run bot_1 and bot_2 (matrix), each with its own token.
 #
-# Edit models, rounds, agreement thresholds, or comment text here without changing Python code.
+# Edit models, rounds, agreement thresholds, or display names here without changing Python code.
 
 [bots.bot_1]
 name = "bot_1"
@@ -24,8 +24,8 @@ prediction_markets_enabled = true
 extremize_k = 1.3
 # The only free fallback after OpenAI and paid OpenRouter exhaust credits or quota.
 free_fallback_models = ["z-ai/glm-5.3:free"]
-# The entire body of every posted comment, per platform.
-comment_text = { metaculus = "OracleDeckv1", mantic = "Tudeap" }
+# Bot name shown in the brief posted comment, per platform.
+display_name = { metaculus = "OracleDeckv1", mantic = "Tudeap" }
 
 [bots.bot_2]
 name = "bot_2"
@@ -48,5 +48,5 @@ prediction_markets_enabled = true
 extremize_k = 1.2
 # The only free fallback after OpenAI and paid OpenRouter exhaust credits or quota.
 free_fallback_models = ["z-ai/glm-5.3:free"]
-# The entire body of every posted comment, per platform.
-comment_text = { metaculus = "Tude", mantic = "Tude" }
+# Bot name shown in the brief posted comment, per platform.
+display_name = { metaculus = "Tude", mantic = "Tude" }

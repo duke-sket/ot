@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sys
@@ -33,6 +34,7 @@ from metaculus_bot.debate import (
     ModelTurnResponse,
     UsageStats,
     _call_and_parse,
+    _extract_key_drivers_one_line,
     aggregate_debate_predictions,
     format_brief_debate_comment,
     format_debate_summary,
@@ -447,10 +449,41 @@ def test_brief_comment_is_concise() -> None:
         total_usage=UsageStats(total_tokens=950, web_searches=2),
     )
     comment = format_brief_debate_comment(q, res, bot_id="bot_1")
-    assert "# Forecast: 41.0%" in comment
-    assert "**Key drivers:**" in comment
-    assert "**Convergence:**" in comment
+    assert comment == (
+        "# Forecast: 41.0%\n\n"
+        "**Key drivers:** Recent BLS revisions and market pricing imply moderate odds of Event X.\n\n"
+        "**Convergence:** Debate (Tudeap) converged in Round 1 (distance 0.020; 2 Tavily searches)."
+    )
+
     assert len(comment) < 600
+
+    disagreement = dataclasses.replace(res, agreed=False, agreement_round=None)
+    comment = format_brief_debate_comment(q, disagreement, bot_id="bot_2", display_name="Custom")
+    assert "**Convergence:** Debate (Custom) completed 1 rounds without full agreement;" in comment
+    assert "gpt-5.6-sol" not in comment
+
+
+@pytest.mark.parametrize(
+    ("reasoning", "expected"),
+    [
+        (
+            "These are the main factors behind the forecast:\n"
+            "Recent economic data show inflation falling steadily. Markets reacted positively.",
+            "Recent economic data show inflation falling steadily.",
+        ),
+        (
+            "The U.S. economy grew by 2.5 percent last quarter. Employment also increased.",
+            "The U.S. economy grew by 2.5 percent last quarter.",
+        ),
+        (
+            "**Key drivers:** Supply remains limited across several major markets! Prices may change.",
+            "Supply remains limited across several major markets!",
+        ),
+        ("Supply remains limited across several major markets", "Supply remains limited across several major markets."),
+    ],
+)
+def test_key_drivers_are_one_sentence(reasoning: str, expected: str) -> None:
+    assert _extract_key_drivers_one_line(reasoning) == expected
 
 
 async def test_out_of_range_numeric_forecast_retries_with_bounds() -> None:

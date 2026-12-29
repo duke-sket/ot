@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import pairwise
 from typing import Any, Literal, Protocol, cast
+from urllib.parse import urlparse
 
 import aiohttp
 import json_repair
@@ -50,6 +51,7 @@ from forecasting_tools import (
 )
 from forecasting_tools.forecast_bots.forecast_bot import ResearchWithPredictions
 
+from metaculus_bot.constants import MANTIC_HOST
 from metaculus_bot.debate_free_fallback import (
     FREE_PROVIDER,
     PROVIDER_ERRORS,
@@ -180,6 +182,8 @@ class DebateConfig:
     extremize_k: float = 1.3
     # Ordered free OpenRouter models used after paid providers run out of credit or quota.
     free_fallback_models: tuple[str, ...] = DEFAULT_FREE_FALLBACK_MODELS
+    # Set by the CLI for the active bot and platform.
+    display_name: str = ""
 
     def __post_init__(self) -> None:
         k = self.extremize_k
@@ -2043,20 +2047,84 @@ def format_debate_summary(question: MetaculusQuestion, result: DebateResult) -> 
     return "\n".join(lines)
 
 
+_ABBREVIATIONS = frozenset(
+    {
+        "mr.",
+        "mrs.",
+        "ms.",
+        "dr.",
+        "prof.",
+        "st.",
+        "vs.",
+        "e.g.",
+        "i.e.",
+        "jan.",
+        "feb.",
+        "mar.",
+        "apr.",
+        "jun.",
+        "jul.",
+        "aug.",
+        "sep.",
+        "sept.",
+        "oct.",
+        "nov.",
+        "dec.",
+        "inc.",
+        "approx.",
+    }
+)
+
+
+_COUNTRY_NOUNS = frozenset({"Congress", "Government", "Senate", "House", "President", "Federal"})
+
+
+def _first_sentence(text: str) -> str:
+    text = " ".join(text.split())
+    for match in re.finditer(r"[.!?]+[\"')\]\u201d\u2019]*(?=\s|$)", text):
+        prefix = text[: match.end()]
+        word = prefix.split()[-1].lower().strip("\"'(\u201c\u2018")
+        if match.end() < len(text) and (word in _ABBREVIATIONS or word in {"u.s.", "u.k.", "e.u."}):
+            following = text[match.end() :].lstrip()
+            # "The U.S. Congress" continues; "in the U.S. Prices rose" starts a new sentence.
+            if (
+                word not in {"u.s.", "u.k.", "e.u."}
+                or following[:1].islower()
+                or following.split()[0] in _COUNTRY_NOUNS
+            ):
+                continue
+        return prefix.strip()
+    return text
+
+
 def _extract_key_drivers_one_line(reasoning: str, max_chars: int = 260) -> str:
-    """Extract a crisp one-line summary of key drivers from the final reasoning."""
-    cleaned = re.sub(r"```.*?```", "", reasoning, flags=re.DOTALL)
-    cleaned = re.sub(r"[#*_`]+", "", cleaned)
-    lines = [ln.strip(" -\t") for ln in cleaned.splitlines() if len(ln.strip()) >= 25]
-    if not lines:
+    """Extract one sentence describing the key drivers from the final reasoning."""
+    fence = chr(96) * 3
+    cleaned = re.sub(re.escape(fence) + r".*?" + re.escape(fence), "", reasoning, flags=re.DOTALL)
+    sentence = ""
+    for raw_line in cleaned.splitlines():
+        line = re.sub(r"[#*_" + re.escape(chr(96)) + r"]+", "", raw_line).strip(" -\t")
+        line = re.sub(r"^(?:\d+[.)]\s+)", "", line)
+        line = re.sub(r"^key drivers\s*:\s*", "", line, flags=re.IGNORECASE).strip()
+        if len(line) < 25 or line.endswith(":") or line.startswith(("{", "}")):
+            continue
+        sentence = _first_sentence(line)
+        break
+    if not sentence:
         return "Grounded in Tavily news search, prediction-market signals, and base-rate calibration."
-    sentence = re.split(r"(?<=[.!?])\s+", lines[0])[0].strip()
-    if sentence.endswith(":") and len(lines) > 1:
-        next_sentence = re.split(r"(?<=[.!?])\s+", lines[1])[0].strip()
-        sentence = f"{sentence} {next_sentence}"
     if len(sentence) > max_chars:
-        sentence = sentence[: max_chars - 3].rstrip() + "..."
+        shortened = sentence[: max_chars - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        return shortened + "."
+    if not re.search(r"[.!?]+[\"')\]\u201d\u2019]*$", sentence):
+        sentence = sentence.rstrip(" ,;:-") + "."
     return sentence
+
+
+def _display_name(question: MetaculusQuestion, bot_id: str) -> str:
+    if bot_id == "bot_2":
+        return "Tude"
+    host = (urlparse(question.page_url or "").hostname or "").lower()
+    return "Tudeap" if host == MANTIC_HOST or host.endswith("." + MANTIC_HOST) else "OracleDeckv1"
 
 
 def format_brief_debate_comment(
@@ -2064,8 +2132,9 @@ def format_brief_debate_comment(
     result: DebateResult,
     *,
     bot_id: str = "bot_1",
+    display_name: str = "",
 ) -> str:
-    """Build a brief (3-sentence) forecast comment: final number, key drivers, debate convergence."""
+    """Build a brief forecast comment: final number, key drivers, debate convergence."""
     final_str = format_prediction_brief(question, result.final_prediction)
     final_reasoning = (
         result.rounds[-1].forecaster_update.reasoning
@@ -2073,15 +2142,16 @@ def format_brief_debate_comment(
         else result.initial_turn.reasoning
     )
     drivers = _extract_key_drivers_one_line(final_reasoning)
+    name = display_name or _display_name(question, bot_id)
     if result.agreed and result.agreement_round is not None:
         conv = (
-            f"Debate ({bot_id}: {result.initial_turn.model} vs fresh critics) converged in "
+            f"Debate ({name}) converged in "
             f"Round {result.agreement_round} (distance {result.final_distance:.3f}; "
             f"{result.total_usage.web_searches} Tavily searches)."
         )
     else:
         conv = (
-            f"Debate ({bot_id}: {result.initial_turn.model} vs fresh critics) completed "
+            f"Debate ({name}) completed "
             f"{len(result.rounds)} rounds without full agreement; finalized via 50/50 average "
             f"of the final forecaster and critic estimates ({result.total_usage.web_searches} Tavily searches)."
         )
@@ -2098,7 +2168,7 @@ async def run_debate_for_pipeline(
     """Run debate and package into ResearchWithPredictions for TemplateForecaster."""
     cfg = config or DebateConfig.from_env()
     result = await run_debate(question, config=cfg, client=client, market_snapshot=market_snapshot)
-    brief_comment = format_brief_debate_comment(question, result, bot_id=cfg.bot_id)
+    brief_comment = format_brief_debate_comment(question, result, bot_id=cfg.bot_id, display_name=cfg.display_name)
     summary_md = format_debate_summary(question, result)
     prediction = ReasonedPrediction(
         prediction_value=result.final_prediction,

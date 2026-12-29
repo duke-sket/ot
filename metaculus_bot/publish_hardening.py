@@ -142,7 +142,6 @@ import logging
 import threading
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlparse
 
 import requests
 from forecasting_tools.data_models.binary_report import BinaryReport
@@ -152,7 +151,7 @@ from forecasting_tools.data_models.numeric_report import NumericReport
 from forecasting_tools.helpers import metaculus_client as _ft_metaculus_client
 from forecasting_tools.helpers.metaculus_client import MetaculusClient
 
-from metaculus_bot.constants import MANTIC_HOST, PUBLISH_POST_RETRIES, PUBLISH_POST_TIMEOUT, QUESTION_PLATFORM_HOSTS
+from metaculus_bot.constants import PUBLISH_POST_RETRIES, PUBLISH_POST_TIMEOUT, QUESTION_PLATFORM_HOSTS
 from metaculus_bot.http_status import http_status_from_exception
 from metaculus_bot.publish_gate import skip_publish_if_closed
 from metaculus_bot.run_status import RUN_STATUS, safe_error_type_from_exception
@@ -333,29 +332,6 @@ def _wrap_post_with_timeout[**P](
     return post_with_timeout
 
 
-# Set once per CLI run, before publishing. Maps platform to the exact comment body.
-_active_comment_texts: dict[str, str] = {}
-
-
-def set_published_comment_texts(*, metaculus: str, mantic: str) -> None:
-    _active_comment_texts.clear()
-    _active_comment_texts.update({"metaculus": metaculus, "mantic": mantic})
-
-
-def _replace_comment_text(args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
-    if not _active_comment_texts:
-        return args, kwargs
-    client = args[0] if args else kwargs.get("self")
-    host = (urlparse(str(getattr(client, "base_url", ""))).hostname or "").lower()
-    platform = "mantic" if host == MANTIC_HOST or host.endswith("." + MANTIC_HOST) else "metaculus"
-    text = _active_comment_texts[platform]
-    if len(args) >= 3:
-        changed = list(args)
-        changed[2] = text
-        return tuple(changed), kwargs
-    return args, {**kwargs, "comment_text": text}
-
-
 def _wrap_with_timeout_retry(method_name: str, original: Callable[..., Any]) -> Callable[..., Any]:
     """Return a sync wrapper that runs ``original`` on a worker thread with timeout + retry.
 
@@ -373,8 +349,6 @@ def _wrap_with_timeout_retry(method_name: str, original: Callable[..., Any]) -> 
     @functools.wraps(original)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         publish_kind = "comments" if "comment" in method_name.lower() else "forecasts"
-        if method_name == "post_question_comment":
-            args, kwargs = _replace_comment_text(args, kwargs)
         RUN_STATUS.record_publish_attempt(publish_kind)
         executor = _get_executor()
         attempts = PUBLISH_POST_RETRIES + 1  # read at call time so tests' monkeypatch is honored
