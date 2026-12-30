@@ -206,6 +206,14 @@ def test_cli_routes_accounts_and_publishes_brief_comments(
     assert posted[0] == (1112, report.explanation, False)
     assert posted[1] == (1113, report.explanation, True)
     parts = report.explanation.split("\n\n")
+    if bot == "bot_2":
+        assert len(parts) == 4
+        assert parts[0].startswith("I forecast a ")
+        assert "Recent market pricing and revised data support these odds." in parts[0]
+        assert parts[1] == "## Research summary"
+        assert parts[3] == "**Models used:** gpt-5.6-sol. Research sources: Tavily."
+        return
+    parts = report.explanation.split("\n\n")
     assert len(parts) == 3
     assert parts[0].startswith("# Forecast: ")
     assert parts[1] == "**Key drivers:** Recent market pricing and revised data support these odds."

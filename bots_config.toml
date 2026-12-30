@@ -26,6 +26,8 @@ extremize_k = 1.3
 free_fallback_models = ["z-ai/glm-5.3:free"]
 # Bot name shown in the brief posted comment, per platform.
 display_name = { metaculus = "OracleDeckv1", mantic = "Tudeap" }
+# "brief" = forecast, key drivers, and convergence; "prose" = first-person forecast, research summary, and models used.
+comment_style = "brief"
 
 [bots.bot_2]
 name = "bot_2"
@@ -50,3 +52,4 @@ extremize_k = 1.2
 free_fallback_models = ["z-ai/glm-5.3:free"]
 # Bot name shown in the brief posted comment, per platform.
 display_name = { metaculus = "Tude", mantic = "Tude" }
+comment_style = "prose"

@@ -30,6 +30,8 @@ If both paid providers are exhausted (OpenAI quota or billing errors, OpenRouter
 
 Each debate turn (initial forecast, each critic review, and each forecaster update) makes at most one Tavily search, including retries and provider fallbacks. Each search returns `tavily_max_results` results (4 by default, configurable from 1 to 5). Identical queries are cached within a question. A question therefore uses at most 2 Tavily searches per bot if the first critic agrees, and at most 11 if all 5 rounds run. The prediction-market snapshot is unchanged.
 
+The per-bot `comment_style` setting selects the comment format. `brief` (used by `bot_1`) posts the forecast, key drivers, and debate convergence. `prose` (used by `bot_2` on both platforms) posts a first-person forecast and its main drivers, followed by a research summary and the models and research sources used.
+
 | Bot ID | Metaculus `display_name` | Mantic `display_name` |
 |---|---|---|
 | `bot_1` | `OracleDeckv1` | `Tudeap` |

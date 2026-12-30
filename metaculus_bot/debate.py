@@ -52,6 +52,7 @@ from forecasting_tools import (
 from forecasting_tools.forecast_bots.forecast_bot import ResearchWithPredictions
 
 from metaculus_bot.constants import MANTIC_HOST
+from metaculus_bot.debate_comment import format_prose_debate_comment, prompt_for_comment, prose_instructions
 from metaculus_bot.debate_free_fallback import (
     FREE_PROVIDER,
     PROVIDER_ERRORS,
@@ -184,6 +185,7 @@ class DebateConfig:
     free_fallback_models: tuple[str, ...] = DEFAULT_FREE_FALLBACK_MODELS
     # Set by the CLI for the active bot and platform.
     display_name: str = ""
+    comment_style: str = "brief"
 
     def __post_init__(self) -> None:
         k = self.extremize_k
@@ -197,6 +199,8 @@ class DebateConfig:
             or not 1 <= self.tavily_max_results <= 5
         ):
             raise ValueError("tavily_max_results must be an integer between 1 and 5")
+        if self.comment_style not in ("brief", "prose"):
+            raise ValueError(f"comment_style must be 'brief' or 'prose' (got {self.comment_style!r})")
         models: Any = self.free_fallback_models
         if not isinstance(models, tuple) or any(
             not isinstance(m, str) or not m.endswith(":free") or len(m) <= len(":free") for m in models
@@ -294,6 +298,8 @@ class DebateResult:
     total_usage: UsageStats
     aggregated_prediction: PredictionValue | None = None
     extremize_k: float = 1.0
+    search_results: list[dict[str, str]] = field(default_factory=list)
+    market_snapshot: str = ""
 
 
 class DebateModelClient(Protocol):
@@ -425,7 +431,21 @@ class _SearchTurn:
     results: list[str] = field(default_factory=list)
 
 
+_DEBATE_RESEARCH: contextvars.ContextVar[list[dict[str, str]] | None] = contextvars.ContextVar(
+    "debate_research", default=None
+)
+_PROSE_RETRY: contextvars.ContextVar[bool] = contextvars.ContextVar("prose_retry", default=False)
+
 _SEARCH_TURN: contextvars.ContextVar[_SearchTurn | None] = contextvars.ContextVar("debate_search_turn", default=None)
+
+
+def _collect_search_results(result_text: str) -> None:
+    collected = _DEBATE_RESEARCH.get()
+    if collected is None:
+        return
+    for item in json.loads(result_text).get("results", []):
+        if isinstance(item, dict):
+            collected.append({str(k): str(v) for k, v in item.items()})
 
 
 def _messages_with_turn_results(messages: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -838,6 +858,7 @@ class DebateWebSearchClient:
             if turn is not None:
                 turn.used += 1
                 turn.actual += 1
+        _collect_search_results(result_text)
         # Cache failed searches too, so a failing service is not queried repeatedly for the same text.
         self._search_cache[key] = result_text
         if turn is not None:
@@ -1731,6 +1752,7 @@ async def _call_and_parse_turn(
                     + chr(10)
                     + chr(10)
                     + _output_format_instructions(question)
+                    + (prose_instructions(question) if _PROSE_RETRY.get() else "")
                 ),
             },
         ]
@@ -1770,7 +1792,7 @@ async def _call_and_parse_turn(
         )
 
 
-async def run_debate(  # noqa: PLR0914, PLR0915
+async def _run_debate(  # noqa: PLR0914, PLR0915
     question: MetaculusQuestion,
     *,
     config: DebateConfig | None = None,
@@ -1783,7 +1805,9 @@ async def run_debate(  # noqa: PLR0914, PLR0915
     total_usage = UsageStats()
 
     # Round 0: Initial forecaster prediction
-    initial_prompt = build_initial_forecaster_prompt(question, market_snapshot=market_snapshot)
+    initial_prompt = prompt_for_comment(
+        build_initial_forecaster_prompt(question, market_snapshot=market_snapshot), question, cfg.comment_style
+    )
     forecaster_messages: list[dict[str, str]] = [{"role": "user", "content": initial_prompt}]
     init_resp, init_pred = await _call_and_parse(
         client=active_client,
@@ -1827,6 +1851,7 @@ async def run_debate(  # noqa: PLR0914, PLR0915
         critic_model = cfg.critic_models[(round_num - 1) % len(cfg.critic_models)]
         # FRESH critic: brand-new single-message context with ONLY question + current forecast
         critic_prompt = build_critic_prompt(question, current_pred, current_reasoning, market_snapshot=market_snapshot)
+        critic_prompt = prompt_for_comment(critic_prompt, question, cfg.comment_style)
         critic_messages = [{"role": "user", "content": critic_prompt}]
 
         critic_resp, critic_pred = await _call_and_parse(
@@ -1884,6 +1909,7 @@ async def run_debate(  # noqa: PLR0914, PLR0915
             critic_prediction=critic_pred,
             critic_reasoning=critic_turn.reasoning,
         )
+        rebuttal_prompt = prompt_for_comment(rebuttal_prompt, question, cfg.comment_style)
         forecaster_messages.append({"role": "user", "content": rebuttal_prompt})
         upd_resp, upd_pred = await _call_and_parse(
             client=active_client,
@@ -2003,7 +2029,29 @@ async def run_debate(  # noqa: PLR0914, PLR0915
         total_usage=total_usage,
         aggregated_prediction=aggregated_prediction,
         extremize_k=k,
+        search_results=list(_DEBATE_RESEARCH.get() or []),
+        market_snapshot=market_snapshot if cfg.comment_style == "prose" else "",
     )
+
+
+async def run_debate(
+    question: MetaculusQuestion,
+    *,
+    config: DebateConfig | None = None,
+    client: DebateModelClient | None = None,
+    market_snapshot: str = "",
+) -> DebateResult:
+    """Run the debate, collecting retrieved evidence only for the prose comment style."""
+    cfg = config or DebateConfig.from_env()
+    if cfg.comment_style != "prose":
+        return await _run_debate(question, config=cfg, client=client, market_snapshot=market_snapshot)
+    research_token = _DEBATE_RESEARCH.set([])
+    retry_token = _PROSE_RETRY.set(True)
+    try:
+        return await _run_debate(question, config=cfg, client=client, market_snapshot=market_snapshot)
+    finally:
+        _PROSE_RETRY.reset(retry_token)
+        _DEBATE_RESEARCH.reset(research_token)
 
 
 def format_debate_summary(question: MetaculusQuestion, result: DebateResult) -> str:
@@ -2168,7 +2216,11 @@ async def run_debate_for_pipeline(
     """Run debate and package into ResearchWithPredictions for TemplateForecaster."""
     cfg = config or DebateConfig.from_env()
     result = await run_debate(question, config=cfg, client=client, market_snapshot=market_snapshot)
-    brief_comment = format_brief_debate_comment(question, result, bot_id=cfg.bot_id, display_name=cfg.display_name)
+    brief_comment = (
+        format_prose_debate_comment(question, result)
+        if cfg.comment_style == "prose"
+        else format_brief_debate_comment(question, result, bot_id=cfg.bot_id, display_name=cfg.display_name)
+    )
     summary_md = format_debate_summary(question, result)
     prediction = ReasonedPrediction(
         prediction_value=result.final_prediction,

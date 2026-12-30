@@ -52,7 +52,8 @@ from metaculus_bot.constants import (
     TS_ANCHOR_CHART_ENABLED_ENV,
     env_flag_enabled,
 )
-from metaculus_bot.debate import DebateConfig, run_debate_for_pipeline
+from metaculus_bot.debate import DebateConfig, DebateResult, run_debate_for_pipeline
+from metaculus_bot.debate_comment import allow_prose_report_explanations, format_prose_debate_comment
 from metaculus_bot.debate_free_fallback import DebateModelsUnavailableError, contains_unavailable_error
 from metaculus_bot.degradation_counters import (
     DegradationSnapshot,
@@ -427,6 +428,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         # Tests and harnesses override the prod constant; a 2-model ensemble would otherwise always fail the guard.
         self.debate_mode: bool = debate_mode
         self._debate_config: DebateConfig | None = debate_config
+        self._prose_debate_results: dict[int, DebateResult] = {}
         default_min_forecasters = 1 if debate_mode else MIN_FORECASTERS_TO_PUBLISH
         self.min_forecasters_to_publish: int = (
             min_forecasters_to_publish if min_forecasters_to_publish is not None else default_min_forecasters
@@ -969,6 +971,9 @@ class TemplateForecaster(CompactLoggingForecastBot):
                 config=cfg,
                 market_snapshot=market_snapshot,
             )
+            if cfg.comment_style == "prose":
+                allow_prose_report_explanations()
+                self._prose_debate_results[question.id_of_question] = _debate_result
         except DebateModelsUnavailableError:
             logger.warning(
                 "DEBATE_SKIP qid=%s bot=%s: all available models failed; question left unforecast for the next run",
@@ -1129,6 +1134,15 @@ class TemplateForecaster(CompactLoggingForecastBot):
         all trimming to ``trim_comment``.
         """
         if self.debate_mode and research_prediction_collections:
+            prose_result = (
+                self._prose_debate_results.pop(question.id_of_question, None)
+                if question.id_of_question is not None
+                else None
+            )
+            if prose_result is not None:
+                if isinstance(aggregated_prediction, (float, int, PredictedOptionList, NumericDistribution)):
+                    return format_prose_debate_comment(question, prose_result, prediction=aggregated_prediction)
+                return format_prose_debate_comment(question, prose_result)
             return research_prediction_collections[-1].summary_report.strip()
         report_type = DataOrganizer.get_report_type_for_question_type(type(question))
         collections = list(enumerate(research_prediction_collections, start=1))

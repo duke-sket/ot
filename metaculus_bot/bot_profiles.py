@@ -90,6 +90,7 @@ def load_bot_profiles(config_path: Path | None = None) -> dict[str, BotProfile]:
             request_timeout_s=base_env.request_timeout_s,
             extremize_k=entry.get("extremize_k", base_env.extremize_k),
             free_fallback_models=tuple(m.strip() for m in free_raw),
+            comment_style=entry.get("comment_style", "brief"),
         )
         metaculus_name, mantic_name = _display_names(bot_id, entry.get("display_name"))
         profiles[bot_id] = BotProfile(
